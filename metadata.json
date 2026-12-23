@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix نادي إرث | Erth Club",
+  "description": "المنصة الرسمية لنادي إرث الشبابي الثقافي والاجتماعي — إبداع، تواصل، وبناء أثر مجتمعي مستدام.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
