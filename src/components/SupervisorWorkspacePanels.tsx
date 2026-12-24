@@ -407,7 +407,9 @@ interface SupervisorActivitiesPanelProps {
   onOpenEditActivity: (act: ClubActivity) => void;
   onRequestDeleteActivity: (act: ClubActivity) => void;
   onDirectDeleteDraft: (act: ClubActivity) => void;
-  onSubmitDraftForApproval?: (activityId: string) => void;
+  onSubmitDraftForApproval?: (
+    activityId: string
+  ) => void | Promise<void | { ok: boolean; errorAr?: string; errorEn?: string }>;
 }
 
 export const SupervisorActivitiesPanel: React.FC<SupervisorActivitiesPanelProps> = ({
@@ -470,7 +472,7 @@ export const SupervisorActivitiesPanel: React.FC<SupervisorActivitiesPanelProps>
           <SafeImage
             src={act.image}
             alt={isAr ? act.title.ar : act.title.en}
-            className="w-20 h-16 rounded-lg object-cover shrink-0 border border-sky-900/10 dark:border-sky-300/20"
+            className="w-20 h-16 rounded-lg object-contain bg-[#021327] p-0.5 shrink-0 border border-sky-900/10 dark:border-sky-300/20"
           />
           <div className="flex-1 min-w-0 space-y-1">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -485,7 +487,9 @@ export const SupervisorActivitiesPanel: React.FC<SupervisorActivitiesPanelProps>
                       ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
                       : pubStatus === 'rejected'
                         ? 'bg-red-500/15 text-red-600 dark:text-red-300 border-red-500/30'
-                        : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 border-slate-500/30'
+                        : pubStatus === 'archived'
+                          ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30'
+                          : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 border-slate-500/30'
                 }`}
               >
                 {pubStatus === 'published'
@@ -500,9 +504,13 @@ export const SupervisorActivitiesPanel: React.FC<SupervisorActivitiesPanelProps>
                       ? isAr
                         ? 'مرفوض — مسودة'
                         : 'Declined — Draft'
-                      : isAr
-                        ? 'مسودة'
-                        : 'Draft'}
+                      : pubStatus === 'archived'
+                        ? isAr
+                          ? 'مؤرشف'
+                          : 'Archived'
+                        : isAr
+                          ? 'مسودة'
+                          : 'Draft'}
               </span>
             </div>
 
@@ -1059,7 +1067,7 @@ export const SupervisorParticipantsPanel: React.FC<SupervisorParticipantsPanelPr
                     <SafeImage
                       src={act.image}
                       alt={isAr ? act.title.ar : act.title.en}
-                      className="w-16 h-12 rounded-lg object-cover shrink-0 border border-sky-900/10 dark:border-sky-300/20"
+                      className="w-16 h-12 rounded-lg object-contain bg-[#021327] p-0.5 shrink-0 border border-sky-900/10 dark:border-sky-300/20"
                     />
                     <div>
                       <h4 className="font-display font-bold text-base text-[#08203a] dark:text-white">

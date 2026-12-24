@@ -804,9 +804,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
           <p className="mt-1.5 text-xs sm:text-sm text-sky-100/85 leading-relaxed">
             {viewMode === 'recovery'
-              ? isAr
-                ? 'أدخل بريدك الإلكتروني لإعادة تعيين كلمة المرور والوصول إلى حسابك.'
-                : 'Enter your email to reset your password and recover access.'
+              ? recoveryStep === 'verify'
+                ? isAr
+                  ? 'أدخل كلمة المرور الجديدة لتأمين حسابك والعودة لتسجيل الدخول.'
+                  : 'Enter your new password to secure your account.'
+                : isAr
+                  ? 'أدخل بريدك الإلكتروني لإعادة تعيين كلمة المرور والوصول إلى حسابك.'
+                  : 'Enter your email to reset your password and recover access.'
               : isAr
                 ? 'أدخل بريدك الإلكتروني وكلمة المرور — سيتم توجيهك تلقائياً حسب صلاحيات حسابك.'
                 : 'Enter your email and password — you will be routed automatically by role permissions.'}

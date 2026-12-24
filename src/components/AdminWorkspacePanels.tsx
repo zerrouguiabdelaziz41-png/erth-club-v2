@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   AlertTriangle,
+  Archive,
   Award,
   Bell,
   Calendar,
@@ -56,6 +57,7 @@ import {
   SiteContentConfig,
   SiteInterfaceRevision,
 } from '../types';
+import { EligibleOrganizerOption } from '../services/activitySupabase';
 import { AvatarIllustration } from './ErthLogo';
 import { SafeImage } from './SafeImage';
 import { tactileTap } from './MotionPrimitives';
@@ -536,7 +538,7 @@ export const AdminApprovalsCenterPanel: React.FC<AdminApprovalsCenterPanelProps>
                   <SafeImage
                     src={act.image}
                     alt={isAr ? act.title.ar : act.title.en}
-                    className="w-20 h-16 rounded-lg object-cover shrink-0"
+                    className="w-20 h-16 rounded-lg object-contain bg-[#021327] p-0.5 shrink-0 border border-sky-900/10 dark:border-sky-300/20"
                   />
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -1117,12 +1119,19 @@ interface AdminActivitiesPanelProps {
   language: Language;
   activities: ClubActivity[];
   members: ClubMemberRecord[];
+  eligibleOrganizers?: EligibleOrganizerOption[];
   activityReports: ActivityReport[];
   onOpenAddActivity: () => void;
   onOpenEditActivity: (act: ClubActivity) => void;
   onDeleteActivity: (act: ClubActivity) => void;
-  onAssignSupervisor?: (activityId: string, supervisorMember: ClubMemberRecord) => void;
-  onTogglePublication?: (activityId: string, status: ActivityPublicationStatus) => void;
+  onAssignSupervisor?: (
+    activityId: string,
+    supervisorMember: ClubMemberRecord
+  ) => void | Promise<{ ok: boolean; errorAr?: string; errorEn?: string }>;
+  onTogglePublication?: (
+    activityId: string,
+    status: ActivityPublicationStatus
+  ) => void | Promise<{ ok: boolean; errorAr?: string; errorEn?: string }>;
   showFeedback: (msg: string) => void;
 }
 
@@ -1130,6 +1139,7 @@ export const AdminActivitiesPanel: React.FC<AdminActivitiesPanelProps> = ({
   language,
   activities,
   members,
+  eligibleOrganizers = [],
   activityReports,
   onOpenAddActivity,
   onOpenEditActivity,
@@ -1142,9 +1152,23 @@ export const AdminActivitiesPanel: React.FC<AdminActivitiesPanelProps> = ({
   const [pubFilter, setPubFilter] = useState<'all' | ActivityPublicationStatus>('all');
   const [search, setSearch] = useState('');
 
-  const organizersPool = members.filter(
-    (m) => m.role === 'supervisor' || m.role === 'admin'
-  );
+  const organizersPool = useMemo<ClubMemberRecord[]>(() => {
+    if (eligibleOrganizers.length > 0) {
+      return eligibleOrganizers.map((org) => ({
+        id: org.id,
+        name: { ar: org.fullName, en: org.fullName },
+        email: org.email,
+        phone: '',
+        membershipNumber: '',
+        role: org.role === 'admin' ? 'admin' : 'supervisor',
+        status: 'active',
+        committee: { ar: 'لجنة التنظيم', en: 'Organizing Committee' },
+        joinedDate: '',
+        gender: 'male',
+      }));
+    }
+    return members.filter((m) => m.role === 'supervisor' || m.role === 'admin');
+  }, [eligibleOrganizers, members]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -1168,8 +1192,8 @@ export const AdminActivitiesPanel: React.FC<AdminActivitiesPanelProps> = ({
           </h3>
           <p className="text-xs text-slate-500 dark:text-sky-100/70 mt-0.5">
             {isAr
-              ? 'إضافة وتعديل وحذف الأنشطة، تغيير حالة النشر، وتعيين أو إعادة تعيين منظّم كل نشاط مع إشعاره فوراً.'
-              : 'Manage all club activities, toggle publication visibility, and assign or reassign organizers.'}
+              ? 'إضافة وتعديل وحذف الأنشطة، تغيير حالة النشر والأرشفة، وتعيين منظّم كل نشاط مع إشعاره فوراً.'
+              : 'Manage all club activities, toggle publication or archive visibility, and assign organizers.'}
           </p>
         </div>
 
@@ -1192,6 +1216,7 @@ export const AdminActivitiesPanel: React.FC<AdminActivitiesPanelProps> = ({
               { id: 'published' as const, ar: 'منشور', en: 'Published' },
               { id: 'pending_approval' as const, ar: 'بانتظار الموافقة', en: 'Pending Approval' },
               { id: 'draft' as const, ar: 'مسودات', en: 'Drafts' },
+              { id: 'archived' as const, ar: 'مؤرشف', en: 'Archived' },
             ] as const
           ).map((f) => (
             <button
@@ -1232,6 +1257,7 @@ export const AdminActivitiesPanel: React.FC<AdminActivitiesPanelProps> = ({
           const hasReport = activityReports.some((r) => r.activityId === act.id);
           const matchedSupMember = organizersPool.find(
             (m) =>
+              (act.organizerId && m.id === act.organizerId) ||
               (act.supervisorEmail &&
                 m.email.toLowerCase() === act.supervisorEmail.toLowerCase()) ||
               m.name.ar === act.supervisor.ar ||
@@ -1244,7 +1270,7 @@ export const AdminActivitiesPanel: React.FC<AdminActivitiesPanelProps> = ({
                 <SafeImage
                   src={act.image}
                   alt={isAr ? act.title.ar : act.title.en}
-                  className="w-20 h-16 rounded-lg object-cover shrink-0"
+                  className="w-20 h-16 rounded-lg object-contain bg-[#021327] p-0.5 shrink-0 border border-sky-900/10 dark:border-sky-300/20"
                 />
                 <div className="flex-1 min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -1257,7 +1283,11 @@ export const AdminActivitiesPanel: React.FC<AdminActivitiesPanelProps> = ({
                           ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
                           : pub === 'pending_approval'
                             ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
-                            : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 border-slate-500/30'
+                            : pub === 'archived'
+                              ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30'
+                              : pub === 'rejected'
+                                ? 'bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30'
+                                : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 border-slate-500/30'
                       }`}
                     >
                       {pub === 'published'
@@ -1268,13 +1298,21 @@ export const AdminActivitiesPanel: React.FC<AdminActivitiesPanelProps> = ({
                           ? isAr
                             ? 'بانتظار الموافقة'
                             : 'Pending'
-                          : isAr
-                            ? 'مسودة'
-                            : 'Draft'}
+                          : pub === 'archived'
+                            ? isAr
+                              ? 'مؤرشف'
+                              : 'Archived'
+                            : pub === 'rejected'
+                              ? isAr
+                                ? 'مرفوض'
+                                : 'Rejected'
+                              : isAr
+                                ? 'مسودة'
+                                : 'Draft'}
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-sky-100/70 tabular-nums">
-                    {act.dateRange} · {act.participantsCount}/{act.capacity} {isAr ? 'مشارك' : 'enrolled'}
+                    {act.dateRange || (isAr ? 'تاريخ غير محدد' : 'No date')} · {act.participantsCount}/{act.capacity} {isAr ? 'مشارك' : 'enrolled'}
                     {hasReport && (
                       <span className="mx-1.5 text-emerald-600 dark:text-emerald-300 font-bold">
                         · {isAr ? '✓ تقرير ختامي مرفوع' : '✓ Report Submitted'}
@@ -1292,10 +1330,18 @@ export const AdminActivitiesPanel: React.FC<AdminActivitiesPanelProps> = ({
                 </span>
                 <select
                   value={matchedSupMember?.id || ''}
-                  onChange={(e) => {
-                    const target = members.find((m) => m.id === e.target.value);
+                  onChange={async (e) => {
+                    const sourceList = organizersPool.length > 0 ? organizersPool : members;
+                    const target = sourceList.find((m) => m.id === e.target.value);
                     if (target && onAssignSupervisor) {
-                      onAssignSupervisor(act.id, target);
+                      const res = await onAssignSupervisor(act.id, target);
+                      if (res && !res.ok) {
+                        showFeedback(
+                          (isAr ? res.errorAr : res.errorEn) ||
+                            (isAr ? 'تعذر تعيين المنظّم.' : 'Could not assign organizer.')
+                        );
+                        return;
+                      }
                       showFeedback(
                         isAr
                           ? `تم تعيين ${target.name.ar} منظّماً لنشاط "${act.title.ar}" وإشعاره.`
@@ -1318,32 +1364,78 @@ export const AdminActivitiesPanel: React.FC<AdminActivitiesPanelProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextPub: ActivityPublicationStatus =
-                      pub === 'published' ? 'draft' : 'published';
-                    onTogglePublication?.(act.id, nextPub);
-                    showFeedback(
-                      nextPub === 'published'
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const nextPub: ActivityPublicationStatus =
+                        pub === 'published' ? 'draft' : 'published';
+                      const res = await onTogglePublication?.(act.id, nextPub);
+                      if (res && !res.ok) {
+                        showFeedback(
+                          (isAr ? res.errorAr : res.errorEn) ||
+                            (isAr ? 'تعذر تحديث حالة النشاط.' : 'Could not update status.')
+                        );
+                        return;
+                      }
+                      showFeedback(
+                        nextPub === 'published'
+                          ? isAr
+                            ? 'تم نشر النشاط للجمهور.'
+                            : 'Activity published.'
+                          : isAr
+                            ? 'تم تحويل النشاط إلى مسودة.'
+                            : 'Activity moved to draft.'
+                      );
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-sky-900/15 dark:border-sky-300/25 text-xs font-bold text-[#08203a] dark:text-white hover:border-[#38bdf8] cursor-pointer"
+                  >
+                    {pub === 'published'
+                      ? isAr
+                        ? 'تحويل لمسودة'
+                        : 'Move to Draft'
+                      : isAr
+                        ? 'نشر مباشر'
+                        : 'Publish Live'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const nextPub: ActivityPublicationStatus =
+                        pub === 'archived' ? 'draft' : 'archived';
+                      const res = await onTogglePublication?.(act.id, nextPub);
+                      if (res && !res.ok) {
+                        showFeedback(
+                          (isAr ? res.errorAr : res.errorEn) ||
+                            (isAr ? 'تعذر أرشفة النشاط.' : 'Could not archive activity.')
+                        );
+                        return;
+                      }
+                      showFeedback(
+                        nextPub === 'archived'
+                          ? isAr
+                            ? 'تمت أرشفة النشاط بنجاح.'
+                            : 'Activity archived.'
+                          : isAr
+                            ? 'تمت استعادة النشاط كمسودة.'
+                            : 'Activity restored as draft.'
+                      );
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-sky-900/15 dark:border-sky-300/25 text-xs font-bold text-slate-600 dark:text-sky-100/80 hover:border-amber-400 hover:text-amber-600 dark:hover:text-amber-300 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                    <span>
+                      {pub === 'archived'
                         ? isAr
-                          ? 'تم نشر النشاط للجمهور.'
-                          : 'Activity published.'
+                          ? 'استعادة'
+                          : 'Restore'
                         : isAr
-                          ? 'تم تحويل النشاط إلى مسودة.'
-                          : 'Activity moved to draft.'
-                    );
-                  }}
-                  className="px-3 py-1.5 rounded-lg border border-sky-900/15 dark:border-sky-300/25 text-xs font-bold text-[#08203a] dark:text-white hover:border-[#38bdf8] cursor-pointer"
-                >
-                  {pub === 'published'
-                    ? isAr
-                      ? 'تحويل لمسودة'
-                      : 'Move to Draft'
-                    : isAr
-                      ? 'نشر مباشر'
-                      : 'Publish Live'}
-                </button>
+                          ? 'أرشفة'
+                          : 'Archive'}
+                    </span>
+                  </button>
+                </div>
 
                 <div className="flex items-center gap-2">
                   <button

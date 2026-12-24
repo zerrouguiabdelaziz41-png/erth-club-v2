@@ -81,10 +81,22 @@ import {
   updateProfileSupabase,
 } from './services/supabaseAuth';
 import {
+  EligibleOrganizerOption,
+  assignActivityOrganizerInSupabase,
+  createActivityInSupabase,
+  deleteActivityInSupabase,
+  fetchActivitiesFromSupabase,
+  fetchEligibleOrganizersFromSupabase,
+  isValidUuid,
+  updateActivityInSupabase,
+  updateActivityStatusInSupabase,
+} from './services/activitySupabase';
+import {
   assertAuthorized,
   canAccessDashboard,
   canManageActivity,
   canMutateActivityDirect,
+  hasPermission,
   toCanonicalRole,
   toUiRole,
 } from './services/rbac';
@@ -265,6 +277,8 @@ export default function App() {
   const [activities, setActivities] = useState<ClubActivity[]>(() =>
     loadStored<ClubActivity[]>('erth_activities_v4', INITIAL_ACTIVITIES)
   );
+  const [activitiesSource, setActivitiesSource] = useState<'local' | 'supabase'>('local');
+  const [eligibleOrganizers, setEligibleOrganizers] = useState<EligibleOrganizerOption[]>([]);
   const [news, setNews] = useState<NewsArticle[]>(() =>
     loadStored<NewsArticle[]>('erth_news_v2', INITIAL_NEWS)
   );
@@ -448,6 +462,16 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
       setActiveRole('member');
       setMembershipApplications([]);
       setAuthUsers([]);
+      setEligibleOrganizers([]);
+    };
+
+    const refreshActivitiesFromDb = async () => {
+      if (cancelled || isInSandbox()) return;
+      const result = await fetchActivitiesFromSupabase();
+      if (!cancelled && !isInSandbox() && result.ok) {
+        setActivities(result.activities);
+        setActivitiesSource('supabase');
+      }
     };
 
     const hydrateSupabaseUser = async (userId: string) => {
@@ -468,22 +492,27 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
       setUserEmail(profile.email);
       setIsAuthenticated(true);
 
-      const apps = await fetchMembershipApplications(profile.role, profile.id);
+      const [apps] = await Promise.all([
+        fetchMembershipApplications(profile.role, profile.id),
+        refreshActivitiesFromDb(),
+      ]);
       if (!cancelled && !isInSandbox()) {
         setMembershipApplications(apps);
+      }
+
+      if (profile.role === 'admin') {
+        const orgs = await fetchEligibleOrganizersFromSupabase();
+        if (!cancelled && !isInSandbox()) {
+          setEligibleOrganizers(orgs);
+        }
+      } else {
+        setEligibleOrganizers([]);
       }
     };
 
     void (async () => {
       const supabase = await getSupabaseClient();
       if (!supabase || cancelled) return;
-
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      if (session?.user && !cancelled && !isInSandbox()) {
-        await hydrateSupabaseUser(session.user.id);
-      }
 
       const {
         data: { subscription },
@@ -500,6 +529,7 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
         if (event === 'SIGNED_OUT') {
           if (!isInSandbox()) {
             clearLiveAuthState();
+            void refreshActivitiesFromDb();
           }
           return;
         }
@@ -519,6 +549,16 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
       });
 
       unsubscribe = () => subscription.unsubscribe();
+
+      // Load live public activities immediately so visitors see current Supabase records
+      void refreshActivitiesFromDb();
+
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (session?.user && !cancelled && !isInSandbox()) {
+        await hydrateSupabaseUser(session.user.id);
+      }
     })();
 
     return () => {
@@ -530,7 +570,9 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
 
   useEffect(() => {
     try {
-      window.localStorage.setItem('erth_activities_v4', JSON.stringify(activities));
+      if (activitiesSource === 'local') {
+        window.localStorage.setItem('erth_activities_v4', JSON.stringify(activities));
+      }
       window.localStorage.setItem('erth_news_v2', JSON.stringify(news));
       window.localStorage.setItem('erth_requests_v2', JSON.stringify(requests));
       window.localStorage.setItem('erth_members_v2', JSON.stringify(members));
@@ -564,6 +606,7 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
     }
   }, [
     activities,
+    activitiesSource,
     news,
     requests,
     members,
@@ -864,10 +907,10 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
     navigateTo('events');
   };
 
-  const handleAddActivity = (
+  const handleAddActivity = async (
     draft: Omit<ClubActivity, 'id' | 'participantsCount'>,
     actingActor: AuthUser | null = currentUser
-  ): { ok: boolean; errorAr?: string; errorEn?: string } => {
+  ): Promise<{ ok: boolean; errorAr?: string; errorEn?: string }> => {
     const isAdmin =
       assertAuthorized(actingActor, 'admin:approve_activities_and_edits', activeRolePermissions).ok;
     const isOrganizer =
@@ -882,28 +925,52 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
       };
     }
 
-    // Organizers cannot publish directly — forced to draft or pending_approval, bound to own email
+    // Organizers cannot publish directly — forced to draft or pending_approval, bound to own email/id
     const pubStatus: ActivityPublicationStatus = isAdmin
       ? draft.publicationStatus || 'published'
       : draft.publicationStatus === 'draft'
         ? 'draft'
         : 'pending_approval';
 
-    const resolvedSupervisorEmail = isAdmin
-      ? draft.supervisorEmail
-      : actingActor!.email;
-    const resolvedSupervisorName = isAdmin
-      ? draft.supervisor
-      : { ar: actingActor!.fullName, en: actingActor!.fullName };
+    // Always bind newly created activities to the authenticated creator (Admin or Organizer).
+    const creatorName = (actingActor?.fullName || actingActor?.email || '').trim() || 'مشرف النشاط';
+    const resolvedSupervisorEmail = actingActor?.email;
+    const resolvedSupervisorName = { ar: creatorName, en: creatorName };
+    const resolvedOrganizerId = isValidUuid(actingActor?.id) ? actingActor!.id : null;
 
-    const created: ClubActivity = {
-      ...draft,
-      supervisor: resolvedSupervisorName,
-      supervisorEmail: resolvedSupervisorEmail,
-      publicationStatus: pubStatus,
-      id: generateSecureId('act'),
-      participantsCount: 0,
-    };
+    let created: ClubActivity;
+    if (!isSandboxMode) {
+      const dbResult = await createActivityInSupabase(
+        {
+          ...draft,
+          organizerId: resolvedOrganizerId,
+          supervisor: resolvedSupervisorName,
+          supervisorEmail: resolvedSupervisorEmail,
+          publicationStatus: pubStatus,
+        },
+        actingActor
+      );
+      if (!dbResult.ok || !dbResult.activity) {
+        return {
+          ok: false,
+          errorAr: dbResult.errorAr,
+          errorEn: dbResult.errorEn,
+        };
+      }
+      created = dbResult.activity;
+      setActivitiesSource('supabase');
+    } else {
+      created = {
+        ...draft,
+        organizerId: resolvedOrganizerId,
+        supervisor: resolvedSupervisorName,
+        supervisorEmail: resolvedSupervisorEmail,
+        publicationStatus: pubStatus,
+        id: generateSecureId('act'),
+        participantsCount: 0,
+      };
+    }
+
     setActiveActivities((prev) => [created, ...prev]);
 
     if (pubStatus === 'published') {
@@ -953,16 +1020,36 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
     return { ok: true };
   };
 
-  const handleSubmitActivityForApproval = (activityId: string) => {
+  const handleSubmitActivityForApproval = async (
+    activityId: string
+  ): Promise<{ ok: boolean; errorAr?: string; errorEn?: string }> => {
     const act = activeActivities.find((a) => a.id === activityId);
-    if (!act || !canManageActivity(currentUser, act)) return;
-    setActiveActivities((prev) =>
-      prev.map((a) =>
-        a.id === activityId
-          ? { ...a, publicationStatus: 'pending_approval', rejectionReason: undefined }
-          : a
-      )
-    );
+    if (!act || !canManageActivity(currentUser, act)) {
+      return {
+        ok: false,
+        errorAr: 'ليست لديك صلاحية إرسال هذا النشاط للموافقة.',
+        errorEn: 'You do not have permission to submit this activity.',
+      };
+    }
+
+    if (!isSandboxMode && isValidUuid(act.id)) {
+      const dbResult = await updateActivityStatusInSupabase(act, 'pending_approval', currentUser);
+      if (!dbResult.ok || !dbResult.activity) {
+        return { ok: false, errorAr: dbResult.errorAr, errorEn: dbResult.errorEn };
+      }
+      setActiveActivities((prev) =>
+        prev.map((a) => (a.id === activityId ? dbResult.activity! : a))
+      );
+    } else {
+      setActiveActivities((prev) =>
+        prev.map((a) =>
+          a.id === activityId
+            ? { ...a, publicationStatus: 'pending_approval', rejectionReason: undefined }
+            : a
+        )
+      );
+    }
+
     pushNotification({
       targetRole: 'supervisor',
       targetEmail: act.supervisorEmail,
@@ -978,17 +1065,24 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
       relatedActivityId: act.id,
       actionTab: 'activities',
     });
+    return { ok: true };
   };
 
-  const handleApproveActivityPublication = (
+  const handleApproveActivityPublication = async (
     activityId: string,
     approved: boolean,
     rejectionReason?: string
-  ) => {
+  ): Promise<{ ok: boolean; errorAr?: string; errorEn?: string }> => {
     if (!assertAuthorized(currentUser, 'admin:approve_activities_and_edits', activeRolePermissions).ok) {
-      return;
+      return {
+        ok: false,
+        errorAr: 'هذه الصلاحية مقتصرة على مدير الموقع.',
+        errorEn: 'Admin permission required.',
+      };
     }
     const targetAct = activeActivities.find((a) => a.id === activityId);
+    if (!targetAct) return { ok: false, errorAr: 'النشاط غير موجود.', errorEn: 'Activity not found.' };
+
     const cleanReason = rejectionReason?.trim();
     const resolvedReason: BilingualText | undefined = !approved
       ? {
@@ -997,19 +1091,33 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
         }
       : undefined;
 
-    setActiveActivities((prev) =>
-      prev.map((a) =>
-        a.id === activityId
-          ? {
-              ...a,
-              publicationStatus: approved ? 'published' : 'rejected',
-              rejectionReason: resolvedReason,
-            }
-          : a
-      )
-    );
+    if (!isSandboxMode && isValidUuid(targetAct.id)) {
+      const dbResult = await updateActivityStatusInSupabase(
+        targetAct,
+        approved ? 'published' : 'rejected',
+        currentUser,
+        resolvedReason?.ar
+      );
+      if (!dbResult.ok || !dbResult.activity) {
+        return { ok: false, errorAr: dbResult.errorAr, errorEn: dbResult.errorEn };
+      }
+      setActiveActivities((prev) =>
+        prev.map((a) => (a.id === activityId ? dbResult.activity! : a))
+      );
+    } else {
+      setActiveActivities((prev) =>
+        prev.map((a) =>
+          a.id === activityId
+            ? {
+                ...a,
+                publicationStatus: approved ? 'published' : 'rejected',
+                rejectionReason: resolvedReason,
+              }
+            : a
+        )
+      );
+    }
 
-    if (!targetAct) return;
     if (approved) {
       if (targetAct.supervisorEmail) {
         const publishedAct: ClubActivity = { ...targetAct, publicationStatus: 'published' };
@@ -1070,15 +1178,38 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
         actionTab: 'activities',
       });
     }
+    return { ok: true };
   };
 
-  const handleToggleActivityPublication = (
+  const handleToggleActivityPublication = async (
     activityId: string,
     publicationStatus: ActivityPublicationStatus
-  ) => {
+  ): Promise<{ ok: boolean; errorAr?: string; errorEn?: string }> => {
     if (!assertAuthorized(currentUser, 'admin:approve_activities_and_edits', activeRolePermissions).ok) {
-      return;
+      return {
+        ok: false,
+        errorAr: 'هذه الصلاحية مقتصرة على مدير الموقع.',
+        errorEn: 'Admin permission required.',
+      };
     }
+    const targetAct = activeActivities.find((a) => a.id === activityId);
+    if (!targetAct) return { ok: false, errorAr: 'النشاط غير موجود.', errorEn: 'Activity not found.' };
+
+    if (!isSandboxMode && isValidUuid(targetAct.id)) {
+      const dbResult = await updateActivityStatusInSupabase(
+        targetAct,
+        publicationStatus,
+        currentUser
+      );
+      if (!dbResult.ok || !dbResult.activity) {
+        return { ok: false, errorAr: dbResult.errorAr, errorEn: dbResult.errorEn };
+      }
+      setActiveActivities((prev) =>
+        prev.map((a) => (a.id === activityId ? dbResult.activity! : a))
+      );
+      return { ok: true };
+    }
+
     setActiveActivities((prev) =>
       prev.map((a) =>
         a.id === activityId
@@ -1086,44 +1217,66 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
           : a
       )
     );
+    return { ok: true };
   };
 
-  const handleAssignActivitySupervisor = (
+  const handleAssignActivitySupervisor = async (
     activityId: string,
     supervisorMember: ClubMemberRecord
-  ) => {
+  ): Promise<{ ok: boolean; errorAr?: string; errorEn?: string }> => {
     if (!assertAuthorized(currentUser, 'admin:approve_activities_and_edits', activeRolePermissions).ok) {
-      return;
+      return {
+        ok: false,
+        errorAr: 'تعيين المشرفين مقتصر على مدير الموقع.',
+        errorEn: 'Only admins can assign organizers.',
+      };
     }
     const act = activeActivities.find((a) => a.id === activityId);
-    setActiveActivities((prev) =>
-      prev.map((a) =>
-        a.id === activityId
-          ? {
-              ...a,
-              supervisor: supervisorMember.name,
-              supervisorEmail: supervisorMember.email,
-            }
-          : a
-      )
-    );
-    if (act) {
-      pushNotification({
-        targetRole: 'supervisor',
-        targetEmail: supervisorMember.email,
-        category: 'management_invitation',
-        title: {
-          ar: `تم تعيينك منظّماً لنشاط "${act.title.ar}"`,
-          en: `Assigned as Organizer for "${act.title.en}"`,
-        },
-        message: {
-          ar: `عيّنك مدير الموقع مشرفاً ومنظّماً لنشاط "${act.title.ar}". يمكنك إدارته الآن من قسم إدارة الأنشطة.`,
-          en: `The Site Manager assigned you to supervise "${act.title.en}".`,
-        },
-        relatedActivityId: act.id,
-        actionTab: 'activities',
-      });
+    if (!act) return { ok: false, errorAr: 'النشاط غير موجود.', errorEn: 'Activity not found.' };
+
+    if (!isSandboxMode && isValidUuid(act.id)) {
+      const dbResult = await assignActivityOrganizerInSupabase(
+        act,
+        supervisorMember,
+        currentUser
+      );
+      if (!dbResult.ok || !dbResult.activity) {
+        return { ok: false, errorAr: dbResult.errorAr, errorEn: dbResult.errorEn };
+      }
+      setActiveActivities((prev) =>
+        prev.map((a) => (a.id === activityId ? dbResult.activity! : a))
+      );
+    } else {
+      setActiveActivities((prev) =>
+        prev.map((a) =>
+          a.id === activityId
+            ? {
+                ...a,
+                organizerId: isValidUuid(supervisorMember.id) ? supervisorMember.id : a.organizerId,
+                supervisor: supervisorMember.name,
+                supervisorEmail: supervisorMember.email,
+              }
+            : a
+        )
+      );
     }
+
+    pushNotification({
+      targetRole: 'supervisor',
+      targetEmail: supervisorMember.email,
+      category: 'management_invitation',
+      title: {
+        ar: `تم تعيينك منظّماً لنشاط "${act.title.ar}"`,
+        en: `Assigned as Organizer for "${act.title.en}"`,
+      },
+      message: {
+        ar: `عيّنك مدير الموقع مشرفاً ومنظّماً لنشاط "${act.title.ar}". يمكنك إدارته الآن من قسم إدارة الأنشطة.`,
+        en: `The Site Manager assigned you to supervise "${act.title.en}".`,
+      },
+      relatedActivityId: act.id,
+      actionTab: 'activities',
+    });
+    return { ok: true };
   };
 
   const handleUpdateRequestStatus = (
@@ -1367,6 +1520,23 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
     } else if (reqType === 'edit_activity' && targetReq.status !== status) {
       if (status === 'approved' && targetReq.proposedChanges) {
         const changes = targetReq.proposedChanges;
+        const existingAct = activeActivitiesRef.current.find(
+          (a) => a.id === targetReq.activityId
+        );
+        if (!isSandboxMode && existingAct && isValidUuid(existingAct.id)) {
+          void updateActivityInSupabase(
+            existingAct.id,
+            changes,
+            existingAct,
+            currentUser
+          ).then((res) => {
+            if (res.ok && res.activity) {
+              setActiveActivities((prev) =>
+                prev.map((a) => (a.id === existingAct.id ? res.activity! : a))
+              );
+            }
+          });
+        }
         setActiveActivities((prev) =>
           prev.map((a) =>
             a.id === targetReq.activityId
@@ -1376,13 +1546,24 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
                   category: changes.category,
                   description: changes.description,
                   schedule: changes.schedule,
+                  scheduleDays: changes.scheduleDays,
+                  scheduleTime: changes.scheduleTime,
+                  isRecurring: changes.isRecurring,
+                  detailedSchedule: changes.detailedSchedule,
+                  startDate: changes.startDate,
+                  endDate: changes.endDate,
                   dateRange: changes.dateRange,
+                  minAge: changes.minAge,
+                  maxAge: changes.maxAge,
+                  ageGroup: changes.ageGroup,
                   location: changes.location,
-                  capacity: changes.capacity,
+                  capacity: Math.max(a.participantsCount, changes.capacity),
                   image: changes.image,
                   conditions: changes.conditions,
                   registrationDeadline: changes.registrationDeadline,
                   detailedProgram: changes.detailedProgram,
+                  programSections: changes.programSections,
+                  additionalDetails: changes.additionalDetails,
                 }
               : a
           )
@@ -1425,6 +1606,9 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
       }
     } else if (reqType === 'delete_activity' && targetReq.status !== status) {
       if (status === 'approved') {
+        if (!isSandboxMode && isValidUuid(targetReq.activityId)) {
+          void deleteActivityInSupabase(targetReq.activityId);
+        }
         setActiveActivities((prev) => prev.filter((a) => a.id !== targetReq.activityId));
         setActiveEnrolledByUser((prev) => {
           const next: Record<string, string[]> = {};
@@ -1872,12 +2056,36 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
     setActiveRequests((prev) => [newReq, ...prev]);
   };
 
-  const handleDirectUpdateActivity = (
+  const handleDirectUpdateActivity = async (
     activityId: string,
     changes: ActivityProposedChanges
-  ) => {
+  ): Promise<{ ok: boolean; errorAr?: string; errorEn?: string }> => {
     const act = activeActivities.find((a) => a.id === activityId);
-    if (!act || !canMutateActivityDirect(currentUser, act)) return;
+    if (!act || !canMutateActivityDirect(currentUser, act)) {
+      return {
+        ok: false,
+        errorAr: 'ليست لديك صلاحية التعديل المباشر على هذا النشاط.',
+        errorEn: 'You do not have permission to update this activity directly.',
+      };
+    }
+
+    if (!isSandboxMode && isValidUuid(act.id)) {
+      const dbResult = await updateActivityInSupabase(
+        activityId,
+        changes,
+        act,
+        currentUser
+      );
+      if (!dbResult.ok || !dbResult.activity) {
+        return { ok: false, errorAr: dbResult.errorAr, errorEn: dbResult.errorEn };
+      }
+      setActiveActivities((prev) =>
+        prev.map((a) => (a.id === activityId ? dbResult.activity! : a))
+      );
+      return { ok: true };
+    }
+
+    // General edits always preserve the original assigned supervisor/organizer.
     setActiveActivities((prev) =>
       prev.map((a) =>
         a.id === activityId
@@ -1887,22 +2095,50 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
               category: changes.category,
               description: changes.description,
               schedule: changes.schedule,
+              scheduleDays: changes.scheduleDays,
+              scheduleTime: changes.scheduleTime,
+              isRecurring: changes.isRecurring,
+              detailedSchedule: changes.detailedSchedule,
+              startDate: changes.startDate,
+              endDate: changes.endDate,
               dateRange: changes.dateRange,
+              minAge: changes.minAge,
+              maxAge: changes.maxAge,
+              ageGroup: changes.ageGroup,
               location: changes.location,
               capacity: Math.max(a.participantsCount, changes.capacity),
               image: changes.image,
               conditions: changes.conditions,
               registrationDeadline: changes.registrationDeadline,
               detailedProgram: changes.detailedProgram,
+              programSections: changes.programSections,
+              additionalDetails: changes.additionalDetails,
             }
           : a
       )
     );
+    return { ok: true };
   };
 
-  const handleDirectDeleteActivity = (activityId: string) => {
+  const handleDirectDeleteActivity = async (
+    activityId: string
+  ): Promise<{ ok: boolean; errorAr?: string; errorEn?: string }> => {
     const act = activeActivities.find((a) => a.id === activityId);
-    if (!act || !canMutateActivityDirect(currentUser, act)) return;
+    if (!act || !canMutateActivityDirect(currentUser, act)) {
+      return {
+        ok: false,
+        errorAr: 'ليست لديك صلاحية حذف هذا النشاط مباشرة.',
+        errorEn: 'You do not have permission to delete this activity directly.',
+      };
+    }
+
+    if (!isSandboxMode && isValidUuid(act.id)) {
+      const dbResult = await deleteActivityInSupabase(activityId);
+      if (!dbResult.ok) {
+        return { ok: false, errorAr: dbResult.errorAr, errorEn: dbResult.errorEn };
+      }
+    }
+
     setActiveActivities((prev) => prev.filter((a) => a.id !== activityId));
     setActiveEnrolledByUser((prev) => {
       const next: Record<string, string[]> = {};
@@ -1911,6 +2147,7 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
       });
       return next;
     });
+    return { ok: true };
   };
 
   const handlePublishNews = (draft: Omit<NewsArticle, 'id'>) => {
@@ -3127,6 +3364,7 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
                           onRequestDeleteActivity={handleRequestDeleteActivity}
                           onDirectUpdateActivity={handleDirectUpdateActivity}
                           onDirectDeleteActivity={handleDirectDeleteActivity}
+                          eligibleOrganizers={isSandboxMode ? [] : eligibleOrganizers}
                           onSignOut={() => {
                             handleSignOutAll();
                             navigateTo('home');

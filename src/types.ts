@@ -34,7 +34,12 @@ export type NewsCategoryId =
 
 export type RequestStatus = 'approved' | 'pending' | 'rejected' | 'waitlisted';
 
-export type ActivityPublicationStatus = 'published' | 'draft' | 'pending_approval' | 'rejected';
+export type ActivityPublicationStatus =
+  | 'published'
+  | 'draft'
+  | 'pending_approval'
+  | 'rejected'
+  | 'archived';
 
 export interface BilingualText {
   ar: string;
@@ -57,14 +62,30 @@ export interface ActivityCategory {
   accentColor: string;
 }
 
+export interface ActivityProgramSection {
+  id: string;
+  title: string;
+  timing?: string;
+  details?: string;
+}
+
 export interface ClubActivity {
   id: string;
+  organizerId?: string | null;
   category: ActivityCategoryId;
   title: BilingualText;
   tagline?: BilingualText;
   description: BilingualText;
   schedule: BilingualText;
+  scheduleDays?: string[];
+  scheduleTime?: string;
+  isRecurring?: boolean;
+  detailedSchedule?: BilingualText;
+  startDate?: string;
+  endDate?: string;
   dateRange: string;
+  minAge?: number;
+  maxAge?: number;
   ageGroup?: BilingualText;
   supervisor: BilingualText;
   participantsCount: number;
@@ -105,10 +126,14 @@ export interface ClubActivity {
   status: 'active' | 'upcoming' | 'closed';
   publicationStatus?: ActivityPublicationStatus;
   rejectionReason?: BilingualText;
+  archiveReason?: string;
+  archivedAt?: string;
   supervisorEmail?: string;
   conditions?: BilingualText;
   registrationDeadline?: string;
   detailedProgram?: BilingualText;
+  programSections?: ActivityProgramSection[];
+  additionalDetails?: BilingualText;
 }
 
 export interface ClubEvent {
@@ -152,13 +177,27 @@ export interface ActivityProposedChanges {
   category: ActivityCategoryId;
   description: BilingualText;
   schedule: BilingualText;
+  scheduleDays?: string[];
+  scheduleTime?: string;
+  isRecurring?: boolean;
+  detailedSchedule?: BilingualText;
+  startDate?: string;
+  endDate?: string;
   dateRange: string;
+  minAge?: number;
+  maxAge?: number;
+  ageGroup?: BilingualText;
   location: BilingualText;
   capacity: number;
   image: string;
   conditions?: BilingualText;
   registrationDeadline?: string;
   detailedProgram?: BilingualText;
+  programSections?: ActivityProgramSection[];
+  additionalDetails?: BilingualText;
+  supervisor?: BilingualText;
+  supervisorEmail?: string;
+  organizerId?: string | null;
 }
 
 export interface EnrollmentRequest {

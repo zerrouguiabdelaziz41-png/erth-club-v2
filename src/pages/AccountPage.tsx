@@ -30,6 +30,7 @@ import {
   Image as ImageIcon,
   KeyRound,
   LayoutDashboard,
+  ListChecks,
   Lock,
   LogOut,
   Mail,
@@ -41,6 +42,7 @@ import {
   Phone,
   Plus,
   Printer,
+  Repeat,
   Search,
   Send,
   Settings,
@@ -65,6 +67,7 @@ import { SANDBOX_PERSONAS } from '../data/mockSandboxData';
 import {
   AccountRole,
   ActivityCategoryId,
+  ActivityProgramSection,
   ActivityProposedChanges,
   ActivityPublicationStatus,
   ActivityReport,
@@ -89,6 +92,16 @@ import {
   SiteContentConfig,
   SiteInterfaceRevision,
 } from '../types';
+import {
+  ActivityValidationInput,
+  EligibleOrganizerOption,
+  WEEKDAY_OPTIONS,
+  formatAgeRangeBilingual,
+  formatScheduleBilingual,
+  parseAgeBoundsFromLabel,
+  parseDaysFromScheduleText,
+  validateActivityFormInput,
+} from '../services/activitySupabase';
 import { AvatarIllustration, ErthLogo } from '../components/ErthLogo';
 import { SafeImage } from '../components/SafeImage';
 import {
@@ -228,21 +241,25 @@ interface AccountPageProps {
     status: RequestStatus,
     rejectionReason?: string
   ) => { ok: boolean; errorAr?: string; errorEn?: string } | void;
-  onAddActivity: (activity: Omit<ClubActivity, 'id' | 'participantsCount'>) => void;
-  onSubmitActivityForApproval?: (activityId: string) => void;
+  onAddActivity: (
+    activity: Omit<ClubActivity, 'id' | 'participantsCount'>
+  ) => void | Promise<{ ok: boolean; errorAr?: string; errorEn?: string }>;
+  onSubmitActivityForApproval?: (
+    activityId: string
+  ) => void | Promise<{ ok: boolean; errorAr?: string; errorEn?: string }>;
   onApproveActivityPublication?: (
     activityId: string,
     approved: boolean,
     rejectionReason?: string
-  ) => void;
+  ) => void | Promise<{ ok: boolean; errorAr?: string; errorEn?: string }>;
   onToggleActivityPublication?: (
     activityId: string,
     publicationStatus: ActivityPublicationStatus
-  ) => void;
+  ) => void | Promise<{ ok: boolean; errorAr?: string; errorEn?: string }>;
   onAssignActivitySupervisor?: (
     activityId: string,
     supervisorMember: ClubMemberRecord
-  ) => void;
+  ) => void | Promise<{ ok: boolean; errorAr?: string; errorEn?: string }>;
   onSubmitActivityReport?: (
     report: Omit<ActivityReport, 'id' | 'reportDate'>
   ) => void;
@@ -255,8 +272,11 @@ interface AccountPageProps {
   onDirectUpdateActivity?: (
     activityId: string,
     changes: ActivityProposedChanges
-  ) => void;
-  onDirectDeleteActivity?: (activityId: string) => void;
+  ) => void | Promise<{ ok: boolean; errorAr?: string; errorEn?: string }>;
+  onDirectDeleteActivity?: (
+    activityId: string
+  ) => void | Promise<{ ok: boolean; errorAr?: string; errorEn?: string }>;
+  eligibleOrganizers?: EligibleOrganizerOption[];
   onPublishNews: (article: Omit<NewsArticle, 'id'>) => void;
   onUpdateNews?: (newsId: string, updates: Partial<NewsArticle>) => void;
   onDeleteNews?: (newsId: string) => void;
@@ -467,6 +487,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   onRequestDeleteActivity,
   onDirectUpdateActivity,
   onDirectDeleteActivity,
+  eligibleOrganizers = [],
   onPublishNews,
   onUpdateNews,
   onDeleteNews,
@@ -532,23 +553,35 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   const [newMemberPassword, setNewMemberPassword] = useState('');
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
 
-  // Enhanced Activity Add / Edit form states (full 10 fields)
+  // Synchronized Activity Add / Edit form states (Sections A–F)
   const [editingActivity, setEditingActivity] = useState<ClubActivity | null>(null);
   const [actLocation, setActLocation] = useState('');
+  const [actMinAge, setActMinAge] = useState('');
+  const [actMaxAge, setActMaxAge] = useState('');
   const [actStartDate, setActStartDate] = useState('');
   const [actEndDate, setActEndDate] = useState('');
   const [actTime, setActTime] = useState('14:00');
   const [actDayLabel, setActDayLabel] = useState('');
-  const [actCapacity, setActCapacity] = useState(40);
-  const [actImage, setActImage] = useState<string>(IMAGES.outdoorTeam);
+  const [actScheduleDays, setActScheduleDays] = useState<string[]>(['saturday']);
+  const [actIsRecurring, setActIsRecurring] = useState(true);
+  const [actDetailedSchedule, setActDetailedSchedule] = useState('');
+  const [actCapacity, setActCapacity] = useState('40');
+  const [actImage, setActImage] = useState<string>('');
   const [actImageError, setActImageError] = useState('');
   const [actConditions, setActConditions] = useState('');
   const [actDeadline, setActDeadline] = useState('');
   const [actDetailedProgram, setActDetailedProgram] = useState('');
+  const [actProgramSections, setActProgramSections] = useState<ActivityProgramSection[]>([]);
+  const [actAdditionalDetails, setActAdditionalDetails] = useState('');
   const [actEditReason, setActEditReason] = useState('');
   const [actPubStatusChoice, setActPubStatusChoice] = useState<'draft' | 'pending_approval'>(
     'pending_approval'
   );
+  const [actFieldErrors, setActFieldErrors] = useState<
+    Partial<Record<keyof ActivityValidationInput, string>>
+  >({});
+  const [actFormError, setActFormError] = useState<string | null>(null);
+  const [isSubmittingActivity, setIsSubmittingActivity] = useState(false);
   const activityImageInputRef = useRef<HTMLInputElement | null>(null);
 
   // Delete activity confirmation modal state
@@ -983,29 +1016,23 @@ export const AccountPage: React.FC<AccountPageProps> = ({
     );
   };
 
-  const activityImagePresets = useMemo(
-    () => [
-      { id: 'outdoor', src: IMAGES.outdoorTeam, ar: 'رحلات وأنشطة ميدانية', en: 'Outdoor & Team' },
-      { id: 'reading', src: IMAGES.readingCircle, ar: 'قراءة ومطالعة', en: 'Reading & Study' },
-      { id: 'workshop', src: IMAGES.workshopSeminar, ar: 'ورشات وندوات', en: 'Workshops' },
-      { id: 'tech', src: IMAGES.techAward, ar: 'تقنية وإبداع', en: 'Tech & Innovation' },
-      { id: 'club', src: IMAGES.clubBuilding, ar: 'مقر النادي', en: 'Club Venue' },
-    ],
-    []
-  );
-
   const handleActivityImageSelect = (file: File | undefined | null) => {
     if (!file) return;
-    if (!['image/png', 'image/jpeg', 'image/jpg'].includes(file.type)) {
+    const allowedTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
+    if (!allowedTypes.includes(file.type)) {
       setActImageError(
-        isAr ? 'يرجى اختيار صورة بصيغة PNG أو JPG فقط.' : 'Please upload a PNG or JPG image only.'
+        isAr
+          ? 'يرجى اختيار صورة بصيغة PNG أو JPG أو WebP فقط.'
+          : 'Please upload a PNG, JPG, or WebP image only.'
       );
+      if (activityImageInputRef.current) activityImageInputRef.current.value = '';
       return;
     }
     if (file.size > 2 * 1024 * 1024) {
       setActImageError(
         isAr ? 'الحد الأقصى لحجم صورة النشاط هو 2MB.' : 'Maximum allowed activity image size is 2MB.'
       );
+      if (activityImageInputRef.current) activityImageInputRef.current.value = '';
       return;
     }
     setActImageError('');
@@ -1014,8 +1041,42 @@ export const AccountPage: React.FC<AccountPageProps> = ({
       if (typeof reader.result === 'string') {
         setActImage(reader.result);
       }
+      if (activityImageInputRef.current) activityImageInputRef.current.value = '';
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleRemoveActivityImage = () => {
+    setActImage('');
+    setActImageError('');
+    if (activityImageInputRef.current) activityImageInputRef.current.value = '';
+  };
+
+  const toggleScheduleDay = (dayId: string) => {
+    setActScheduleDays((prev) =>
+      prev.includes(dayId) ? prev.filter((d) => d !== dayId) : [...prev, dayId]
+    );
+    setActFieldErrors((prev) => ({ ...prev, scheduleDays: undefined }));
+  };
+
+  const addProgramSection = () => {
+    setActProgramSections((prev) => [
+      ...prev,
+      { id: `sec-${Date.now()}-${prev.length + 1}`, title: '', timing: '', details: '' },
+    ]);
+  };
+
+  const updateProgramSection = (
+    id: string,
+    patch: Partial<Pick<ActivityProgramSection, 'title' | 'timing' | 'details'>>
+  ) => {
+    setActProgramSections((prev) =>
+      prev.map((sec) => (sec.id === id ? { ...sec, ...patch } : sec))
+    );
+  };
+
+  const removeProgramSection = (id: string) => {
+    setActProgramSections((prev) => prev.filter((sec) => sec.id !== id));
   };
 
   const openAddActivityModal = (defaultPubStatus?: 'draft' | 'pending_approval') => {
@@ -1026,18 +1087,30 @@ export const AccountPage: React.FC<AccountPageProps> = ({
     setNewTitle('');
     setNewDesc('');
     setNewCategory('cultural');
-    setActLocation(isAr ? 'دار الشباب مراكب قدور - سوق أهراس' : 'Dar El Chebab Marakeb Kaddour - Souk Ahras');
+    setActLocation(
+      isAr ? 'دار الشباب مراكب قدور - سوق أهراس' : 'Dar El Chebab Marakeb Kaddour - Souk Ahras'
+    );
+    setActMinAge('');
+    setActMaxAge('');
     setActStartDate(todayInput);
     setActEndDate(nextMonthInput);
-    setActDayLabel(isAr ? 'كل سبت' : 'Every Saturday');
+    setActDayLabel('');
+    setActScheduleDays(['saturday']);
+    setActIsRecurring(true);
+    setActDetailedSchedule('');
     setActTime('10:00');
-    setActCapacity(40);
-    setActImage(IMAGES.outdoorTeam);
+    setActCapacity('40');
+    setActImage('');
     setActImageError('');
+    if (activityImageInputRef.current) activityImageInputRef.current.value = '';
     setActConditions('');
     setActDeadline(deadlineInput);
     setActDetailedProgram('');
+    setActProgramSections([]);
+    setActAdditionalDetails('');
     setActEditReason('');
+    setActFieldErrors({});
+    setActFormError(null);
     setActPubStatusChoice(defaultPubStatus === 'draft' ? 'draft' : 'pending_approval');
     setModalMode('activity');
   };
@@ -1045,33 +1118,75 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   const openEditActivityModal = (act: ClubActivity) => {
     const [rawStart = '', rawEnd = ''] = (act.dateRange || '').split(' - ');
     const toInputDate = (val: string) => val.trim().replace(/\//g, '-');
-    const timeMatch = (isAr ? act.schedule.ar : act.schedule.en).match(/(\d{1,2}:\d{2})/);
-    const cleanScheduleLabel = (isAr ? act.schedule.ar : act.schedule.en)
+    const scheduleStr = isAr ? act.schedule.ar : act.schedule.en;
+    const timeMatch = scheduleStr.match(/(\d{1,2}:\d{2})/);
+    const cleanScheduleLabel = scheduleStr
       .replace(/[•·-]?\s*\d{1,2}:\d{2}/, '')
       .trim();
+    const parsedDays =
+      act.scheduleDays && act.scheduleDays.length > 0
+        ? act.scheduleDays
+        : parseDaysFromScheduleText(scheduleStr);
+    const parsedAge = parseAgeBoundsFromLabel(
+      act.ageGroup ? (isAr ? act.ageGroup.ar : act.ageGroup.en) : ''
+    );
 
     setEditingActivity(act);
     setNewTitle(isAr ? act.title.ar : act.title.en);
     setNewDesc(isAr ? act.description.ar : act.description.en);
     setNewCategory(act.category);
     setActLocation(isAr ? act.location.ar : act.location.en);
-    setActStartDate(toInputDate(rawStart) || new Date().toISOString().slice(0, 10));
-    setActEndDate(toInputDate(rawEnd || rawStart) || new Date().toISOString().slice(0, 10));
-    setActDayLabel(cleanScheduleLabel || (isAr ? 'كل سبت' : 'Every Saturday'));
-    setActTime(timeMatch ? timeMatch[1].padStart(5, '0') : '10:00');
-    setActCapacity(act.capacity);
-    setActImage(act.image || IMAGES.outdoorTeam);
+    setActMinAge(
+      act.minAge !== undefined
+        ? String(act.minAge)
+        : parsedAge.minAge !== undefined
+          ? String(parsedAge.minAge)
+          : ''
+    );
+    setActMaxAge(
+      act.maxAge !== undefined
+        ? String(act.maxAge)
+        : parsedAge.maxAge !== undefined
+          ? String(parsedAge.maxAge)
+          : ''
+    );
+    setActStartDate(act.startDate || toInputDate(rawStart) || new Date().toISOString().slice(0, 10));
+    setActEndDate(
+      act.endDate || toInputDate(rawEnd || rawStart) || new Date().toISOString().slice(0, 10)
+    );
+    setActScheduleDays(parsedDays);
+    setActIsRecurring(
+      typeof act.isRecurring === 'boolean'
+        ? act.isRecurring
+        : scheduleStr.includes('كل') || /every/i.test(scheduleStr)
+    );
+    setActDayLabel(parsedDays.length === 0 ? cleanScheduleLabel : '');
+    setActDetailedSchedule(
+      act.detailedSchedule ? (isAr ? act.detailedSchedule.ar : act.detailedSchedule.en) : ''
+    );
+    setActTime(act.scheduleTime || (timeMatch ? timeMatch[1].padStart(5, '0') : '10:00'));
+    setActCapacity(String(act.capacity));
+    setActImage(act.image || '');
     setActImageError('');
+    if (activityImageInputRef.current) activityImageInputRef.current.value = '';
     setActConditions(act.conditions ? (isAr ? act.conditions.ar : act.conditions.en) : '');
     setActDeadline(toInputDate(act.registrationDeadline || '') || '');
     setActDetailedProgram(
       act.detailedProgram ? (isAr ? act.detailedProgram.ar : act.detailedProgram.en) : ''
     );
+    setActProgramSections(
+      act.programSections ? act.programSections.map((sec) => ({ ...sec })) : []
+    );
+    setActAdditionalDetails(
+      act.additionalDetails ? (isAr ? act.additionalDetails.ar : act.additionalDetails.en) : ''
+    );
     setActEditReason('');
+    setActFieldErrors({});
+    setActFormError(null);
     setModalMode('edit-activity');
   };
 
-  const handleConfirmDeleteActivity = (e: React.FormEvent) => {
+  const handleConfirmDeleteActivity = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!deleteTargetActivity) return;
 
@@ -1080,7 +1195,16 @@ export const AccountPage: React.FC<AccountPageProps> = ({
       deleteTargetActivity.publicationStatus === 'rejected';
 
     if ((activeRole === 'admin' || isDraftOrDeclined) && onDirectDeleteActivity) {
-      onDirectDeleteActivity(deleteTargetActivity.id);
+      const res = await onDirectDeleteActivity(deleteTargetActivity.id);
+      if (res && !res.ok) {
+        showFeedback(
+          (isAr ? res.errorAr : res.errorEn) ||
+            (isAr ? 'تعذر حذف النشاط.' : 'Could not delete activity.')
+        );
+        setDeleteTargetActivity(null);
+        setDeleteReason('');
+        return;
+      }
       showFeedback(
         isAr
           ? `تم حذف "${deleteTargetActivity.title.ar}" بنجاح.`
@@ -1100,9 +1224,9 @@ export const AccountPage: React.FC<AccountPageProps> = ({
 
   const handleQuickSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTitle.trim()) return;
 
     if (modalMode === 'news') {
+      if (!newTitle.trim()) return;
       const formattedDate = new Date().toLocaleDateString(isAr ? 'ar-DZ' : 'en-US', {
         year: 'numeric',
         month: 'long',
@@ -1133,121 +1257,205 @@ export const AccountPage: React.FC<AccountPageProps> = ({
       });
       showFeedback(isAr ? 'تم نشر الخبر بنجاح!' : 'News published successfully!');
     } else if (modalMode === 'activity' || modalMode === 'edit-activity') {
-      const startFormatted = (actStartDate || new Date().toISOString().slice(0, 10)).replace(/-/g, '/');
-      const endFormatted = (actEndDate || actStartDate || new Date().toISOString().slice(0, 10)).replace(/-/g, '/');
-      const dateRange = `${startFormatted} - ${endFormatted}`;
-      const scheduleTextAr = [actDayLabel.trim() || 'وفق جدول النشاط', actTime.trim()]
-        .filter(Boolean)
-        .join(' • ');
-      const scheduleTextEn = [actDayLabel.trim() || 'Per activity schedule', actTime.trim()]
-        .filter(Boolean)
-        .join(' • ');
-      const locationText =
-        actLocation.trim() ||
-        (isAr ? 'دار الشباب مراكب قدور - سوق أهراس' : 'Dar El Chebab Marakeb Kaddour - Souk Ahras');
-      const cleanCapacity = Math.max(5, Math.min(500, Number(actCapacity) || 40));
-
-      const cleanConditions = actConditions.trim();
-      const cleanDeadline = actDeadline ? actDeadline.replace(/-/g, '/') : undefined;
-      const cleanProgram = actDetailedProgram.trim();
-
-      if (modalMode === 'activity') {
-        const pubStatus: ActivityPublicationStatus =
-          activeRole === 'supervisor' ? actPubStatusChoice : 'published';
-        onAddActivity({
+      if (isSubmittingActivity) return;
+      const resolvedImage = actImage || '';
+      const validation = validateActivityFormInput(
+        {
+          title: newTitle,
           category: newCategory,
-          title: { ar: newTitle.trim(), en: newTitle.trim() },
-          description: {
-            ar: newDesc.trim() || 'برنامج شبابي تفاعلي ضمن خطة نادي إرث.',
-            en: newDesc.trim() || 'Interactive youth program within Erth Club.',
-          },
-          schedule: { ar: scheduleTextAr, en: scheduleTextEn },
-          dateRange,
-          supervisor:
-            activeRole === 'supervisor'
-              ? { ar: effectiveFullName, en: effectiveFullName }
-              : { ar: 'لجنة الإشراف — نادي إرث', en: 'Club Supervision Committee' },
-          supervisorEmail: activeRole === 'supervisor' ? effectiveEmail : undefined,
-          capacity: cleanCapacity,
-          image: actImage || IMAGES.outdoorTeam,
-          location: { ar: locationText, en: locationText },
-          conditions: cleanConditions ? { ar: cleanConditions, en: cleanConditions } : undefined,
-          registrationDeadline: cleanDeadline,
-          detailedProgram: cleanProgram ? { ar: cleanProgram, en: cleanProgram } : undefined,
-          status: 'active',
-          publicationStatus: pubStatus,
-        });
-        showFeedback(
-          pubStatus === 'draft'
-            ? isAr
-              ? 'تم حفظ النشاط كمسودة في قسم المسودات.'
-              : 'Activity saved to Drafts.'
-            : pubStatus === 'pending_approval'
-              ? isAr
-                ? 'تم إرسال النشاط الجديد بانتظار موافقة مدير الموقع للنشر.'
-                : 'New activity submitted for Site Manager approval.'
-              : isAr
-                ? 'تمت إضافة النشاط ونشره بنجاح!'
-                : 'Activity created and published!'
+          description: newDesc,
+          location: actLocation,
+          image: resolvedImage,
+          minAge: actMinAge,
+          maxAge: actMaxAge,
+          capacity: actCapacity,
+          registrationDeadline: actDeadline,
+          startDate: actStartDate,
+          endDate: actEndDate,
+          scheduleDays: actScheduleDays,
+          scheduleDayLabel: actDayLabel,
+          scheduleTime: actTime,
+          isRecurring: actIsRecurring,
+          detailedSchedule: actDetailedSchedule,
+        },
+        isAr
+      );
+
+      if (!validation.valid) {
+        setActFieldErrors(validation.fieldErrors);
+        setActFormError(
+          (isAr ? validation.firstErrorAr : validation.firstErrorEn) ||
+            (isAr ? 'يرجى مراجعة الحقول المطلوبة.' : 'Please review required fields.')
         );
-      } else if (editingActivity) {
-        const proposedChanges: ActivityProposedChanges = {
-          title: {
-            ar: isAr ? newTitle.trim() : editingActivity.title.ar,
-            en: isAr ? editingActivity.title.en : newTitle.trim(),
-          },
-          category: newCategory,
-          description: {
-            ar: isAr ? newDesc.trim() || editingActivity.description.ar : editingActivity.description.ar,
-            en: isAr ? editingActivity.description.en : newDesc.trim() || editingActivity.description.en,
-          },
-          schedule: { ar: scheduleTextAr, en: scheduleTextEn },
-          dateRange,
-          location: { ar: locationText, en: locationText },
-          capacity: cleanCapacity,
-          image: actImage || editingActivity.image,
-          conditions: cleanConditions
-            ? { ar: cleanConditions, en: cleanConditions }
-            : editingActivity.conditions,
-          registrationDeadline: cleanDeadline || editingActivity.registrationDeadline,
-          detailedProgram: cleanProgram
-            ? { ar: cleanProgram, en: cleanProgram }
-            : editingActivity.detailedProgram,
-        };
-        if (isAr) {
-          proposedChanges.title.en = newTitle.trim();
-          proposedChanges.description.en = newDesc.trim() || editingActivity.description.en;
-        } else {
-          proposedChanges.title.ar = newTitle.trim();
-          proposedChanges.description.ar = newDesc.trim() || editingActivity.description.ar;
-        }
+        return;
+      }
 
-        const isDraftOrDeclined =
-          editingActivity.publicationStatus === 'draft' ||
-          editingActivity.publicationStatus === 'rejected';
+      setActFieldErrors({});
+      setActFormError(null);
 
-        if ((activeRole === 'admin' || isDraftOrDeclined) && onDirectUpdateActivity) {
-          onDirectUpdateActivity(editingActivity.id, proposedChanges);
+      const cleanStart = actStartDate.trim();
+      const cleanEnd = actEndDate.trim() || cleanStart;
+      const dateRange = `${cleanStart.replace(/-/g, '/')} - ${cleanEnd.replace(/-/g, '/')}`;
+      const schedule = formatScheduleBilingual({
+        days: actScheduleDays,
+        time: actTime,
+        isRecurring: actIsRecurring,
+        customDayLabel: actDayLabel,
+      });
+      const minAgeNum = actMinAge.trim() ? Number(actMinAge.trim()) : undefined;
+      const maxAgeNum = actMaxAge.trim() ? Number(actMaxAge.trim()) : undefined;
+      const ageGroup = formatAgeRangeBilingual(minAgeNum, maxAgeNum);
+      const cleanCapacity = Math.round(Number(actCapacity));
+      const cleanConditions = actConditions.trim();
+      const cleanDeadline = actDeadline.trim() ? actDeadline.trim().replace(/-/g, '/') : undefined;
+      const cleanProgram = actDetailedProgram.trim();
+      const cleanDetailedSchedule = actDetailedSchedule.trim();
+      const cleanAdditional = actAdditionalDetails.trim();
+      const cleanSections = actProgramSections
+        .map((sec, idx) => ({
+          id: sec.id || `sec-${idx + 1}`,
+          title: sec.title.trim(),
+          timing: sec.timing?.trim() || undefined,
+          details: sec.details?.trim() || undefined,
+        }))
+        .filter((sec) => sec.title || sec.details)
+        .map((sec) => ({ ...sec, title: sec.title || sec.details || '' }));
+
+      // Always bind newly created activities to the authenticated creator (Admin or Organizer).
+      const resolvedSupervisorName = (effectiveFullName || effectiveEmail || '').trim() || 'مشرف النشاط';
+      const resolvedSupervisorEmail = effectiveEmail || undefined;
+      const resolvedOrganizerId = currentUser?.id || null;
+
+      setIsSubmittingActivity(true);
+      try {
+        if (modalMode === 'activity') {
+          const pubStatus: ActivityPublicationStatus =
+            activeRole === 'supervisor' ? actPubStatusChoice : 'published';
+          const res = await onAddActivity({
+            organizerId: resolvedOrganizerId,
+            category: newCategory,
+            title: { ar: newTitle.trim(), en: newTitle.trim() },
+            description: { ar: newDesc.trim(), en: newDesc.trim() },
+            schedule,
+            scheduleDays: actScheduleDays.length > 0 ? actScheduleDays : undefined,
+            scheduleTime: actTime.trim(),
+            isRecurring: actIsRecurring,
+            detailedSchedule: cleanDetailedSchedule
+              ? { ar: cleanDetailedSchedule, en: cleanDetailedSchedule }
+              : undefined,
+            startDate: cleanStart,
+            endDate: cleanEnd,
+            dateRange,
+            minAge: minAgeNum,
+            maxAge: maxAgeNum,
+            ageGroup,
+            supervisor: { ar: resolvedSupervisorName, en: resolvedSupervisorName },
+            supervisorEmail: resolvedSupervisorEmail,
+            capacity: cleanCapacity,
+            image: resolvedImage,
+            location: { ar: actLocation.trim(), en: actLocation.trim() },
+            conditions: cleanConditions ? { ar: cleanConditions, en: cleanConditions } : undefined,
+            registrationDeadline: cleanDeadline,
+            detailedProgram: cleanProgram ? { ar: cleanProgram, en: cleanProgram } : undefined,
+            programSections: cleanSections.length > 0 ? cleanSections : undefined,
+            additionalDetails: cleanAdditional
+              ? { ar: cleanAdditional, en: cleanAdditional }
+              : undefined,
+            status: 'active',
+            publicationStatus: pubStatus,
+          });
+          if (res && !res.ok) {
+            setActFormError(
+              (isAr ? res.errorAr : res.errorEn) ||
+                (isAr ? 'تعذر حفظ النشاط في قاعدة البيانات.' : 'Could not save activity.')
+            );
+            return;
+          }
           showFeedback(
-            isDraftOrDeclined && activeRole === 'supervisor'
+            pubStatus === 'draft'
               ? isAr
-                ? 'تم تحديث المسودة بنجاح.'
-                : 'Draft updated successfully.'
-              : isAr
-                ? 'تم تحديث بيانات النشاط مباشرة.'
-                : 'Activity updated directly.'
+                ? 'تم حفظ النشاط كمسودة في قسم المسودات.'
+                : 'Activity saved to Drafts.'
+              : pubStatus === 'pending_approval'
+                ? isAr
+                  ? 'تم إرسال النشاط الجديد بانتظار موافقة مدير الموقع للنشر.'
+                  : 'New activity submitted for Site Manager approval.'
+                : isAr
+                  ? 'تمت إضافة النشاط ونشره بنجاح!'
+                  : 'Activity created and published!'
           );
-        } else if (onRequestEditActivity) {
-          onRequestEditActivity(editingActivity.id, proposedChanges, actEditReason);
-          showFeedback(
-            isAr
-              ? 'تم إرسال طلب تعديل النشاط إلى مدير الموقع؛ يبقى النشاط المنشور كما هو حتى تتم الموافقة.'
-              : 'Edit request submitted to Site Manager; the published activity stays unchanged until approved.'
-          );
+        } else if (editingActivity) {
+          const proposedChanges: ActivityProposedChanges = {
+            title: {
+              ar: isAr ? newTitle.trim() : newTitle.trim() || editingActivity.title.ar,
+              en: isAr ? newTitle.trim() || editingActivity.title.en : newTitle.trim(),
+            },
+            category: newCategory,
+            description: {
+              ar: newDesc.trim(),
+              en: newDesc.trim(),
+            },
+            schedule,
+            scheduleDays: actScheduleDays.length > 0 ? actScheduleDays : undefined,
+            scheduleTime: actTime.trim(),
+            isRecurring: actIsRecurring,
+            detailedSchedule: cleanDetailedSchedule
+              ? { ar: cleanDetailedSchedule, en: cleanDetailedSchedule }
+              : undefined,
+            startDate: cleanStart,
+            endDate: cleanEnd,
+            dateRange,
+            minAge: minAgeNum,
+            maxAge: maxAgeNum,
+            ageGroup,
+            location: { ar: actLocation.trim(), en: actLocation.trim() },
+            capacity: cleanCapacity,
+            image: resolvedImage,
+            conditions: cleanConditions ? { ar: cleanConditions, en: cleanConditions } : undefined,
+            registrationDeadline: cleanDeadline,
+            detailedProgram: cleanProgram ? { ar: cleanProgram, en: cleanProgram } : undefined,
+            programSections: cleanSections.length > 0 ? cleanSections : undefined,
+            additionalDetails: cleanAdditional
+              ? { ar: cleanAdditional, en: cleanAdditional }
+              : undefined,
+          };
+
+          const isDraftOrDeclined =
+            editingActivity.publicationStatus === 'draft' ||
+            editingActivity.publicationStatus === 'rejected';
+
+          if ((activeRole === 'admin' || isDraftOrDeclined) && onDirectUpdateActivity) {
+            const res = await onDirectUpdateActivity(editingActivity.id, proposedChanges);
+            if (res && !res.ok) {
+              setActFormError(
+                (isAr ? res.errorAr : res.errorEn) ||
+                  (isAr ? 'تعذر تحديث النشاط في قاعدة البيانات.' : 'Could not update activity.')
+              );
+              return;
+            }
+            showFeedback(
+              isDraftOrDeclined && activeRole === 'supervisor'
+                ? isAr
+                  ? 'تم تحديث المسودة بنجاح.'
+                  : 'Draft updated successfully.'
+                : isAr
+                  ? 'تم تحديث بيانات النشاط وحفظها في قاعدة البيانات.'
+                  : 'Activity updated and saved successfully.'
+            );
+          } else if (onRequestEditActivity) {
+            onRequestEditActivity(editingActivity.id, proposedChanges, actEditReason);
+            showFeedback(
+              isAr
+                ? 'تم إرسال طلب تعديل النشاط إلى مدير الموقع؛ يبقى النشاط المنشور كما هو حتى تتم الموافقة.'
+                : 'Edit request submitted to Site Manager; the published activity stays unchanged until approved.'
+            );
+          }
         }
+      } finally {
+        setIsSubmittingActivity(false);
       }
     } else if (modalMode === 'member') {
-      if (!newMemberEmail.trim()) return;
+      if (!newTitle.trim() || !newMemberEmail.trim()) return;
       await onAddMember({
         name: { ar: newTitle.trim(), en: newTitle.trim() },
         email: newMemberEmail.trim(),
@@ -1268,17 +1476,25 @@ export const AccountPage: React.FC<AccountPageProps> = ({
     setActConditions('');
     setActDeadline('');
     setActDetailedProgram('');
+    setActDetailedSchedule('');
+    setActProgramSections([]);
+    setActAdditionalDetails('');
+    setActFieldErrors({});
+    setActFormError(null);
     setModalMode(null);
   };
 
-  // Supervised activities strictly scoped to the active organizer email
+  // Supervised activities strictly scoped to the active organizer UUID or email
   const supervisedActivities = useMemo(() => {
     const emailLower = effectiveEmail.trim().toLowerCase();
-    if (!emailLower) return [];
+    const uid = currentUser?.id?.trim();
+    if (!emailLower && !uid) return [];
     return activities.filter(
-      (a) => Boolean(a.supervisorEmail) && a.supervisorEmail!.trim().toLowerCase() === emailLower
+      (a) =>
+        (Boolean(uid) && a.organizerId === uid) ||
+        (Boolean(a.supervisorEmail) && a.supervisorEmail!.trim().toLowerCase() === emailLower)
     );
-  }, [activities, effectiveEmail]);
+  }, [activities, effectiveEmail, currentUser?.id]);
 
   // Member requests strictly isolated to the signed-in user
   const myMemberRequests = useMemo(
@@ -2446,7 +2662,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                                   <SafeImage
                                     src={act.image}
                                     alt={isAr ? act.title.ar : act.title.en}
-                                    className="w-16 h-14 rounded-lg object-cover shrink-0 border border-sky-300/20"
+                                    className="w-16 h-14 rounded-lg object-contain bg-[#021327] p-0.5 shrink-0 border border-sky-300/20"
                                   />
                                   <div className="min-w-0 space-y-1">
                                     <div className="font-bold text-sm text-white truncate">
@@ -3867,21 +4083,53 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                               </span>
                             </div>
                           </div>
+                          {act.ageGroup && (
+                            <div className="rounded-lg bg-[#021124]/65 border border-sky-300/18 px-3 py-2">
+                              <span className="text-[11px] font-bold text-[#38bdf8] block">
+                                {isAr ? 'الفئة العمرية' : 'Age Group'}
+                              </span>
+                              <span className="text-white tabular-nums">
+                                {isAr ? act.ageGroup.ar : act.ageGroup.en}
+                              </span>
+                            </div>
+                          )}
                           {act.conditions && (
                             <div className="rounded-lg bg-[#021124]/65 border border-sky-300/18 px-3 py-2">
                               <span className="text-[11px] font-bold text-[#38bdf8] block mb-0.5">
                                 {isAr ? 'شروط المشاركة' : 'Participation Conditions'}
                               </span>
-                              <p>{isAr ? act.conditions.ar : act.conditions.en}</p>
+                              <p className="whitespace-pre-line">{isAr ? act.conditions.ar : act.conditions.en}</p>
                             </div>
                           )}
-                          {act.detailedProgram && (
-                            <div className="rounded-lg bg-[#021124]/65 border border-sky-300/18 px-3 py-2">
-                              <span className="text-[11px] font-bold text-[#fb923c] block mb-0.5">
+                          {(act.detailedProgram || (act.programSections && act.programSections.length > 0)) && (
+                            <div className="rounded-lg bg-[#021124]/65 border border-sky-300/18 px-3 py-2 space-y-1.5">
+                              <span className="text-[11px] font-bold text-[#fb923c] block">
                                 {isAr ? 'البرنامج التفصيلي' : 'Detailed Program'}
                               </span>
-                              <p className="leading-relaxed">
-                                {isAr ? act.detailedProgram.ar : act.detailedProgram.en}
+                              {act.detailedProgram && (
+                                <p className="leading-relaxed whitespace-pre-line">
+                                  {isAr ? act.detailedProgram.ar : act.detailedProgram.en}
+                                </p>
+                              )}
+                              {act.programSections && act.programSections.length > 0 && (
+                                <div className="space-y-1 pt-1">
+                                  {act.programSections.map((sec, idx) => (
+                                    <div key={sec.id || idx} className="text-[11px] flex flex-wrap justify-between gap-2 border-t border-sky-300/15 pt-1">
+                                      <span className="font-bold text-white">{idx + 1}. {sec.title}</span>
+                                      {sec.timing && <span className="text-[#fb923c] font-mono">{sec.timing}</span>}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                          {act.additionalDetails && (
+                            <div className="rounded-lg bg-[#021124]/65 border border-sky-300/18 px-3 py-2">
+                              <span className="text-[11px] font-bold text-[#38bdf8] block mb-0.5">
+                                {isAr ? 'تفاصيل وإرشادات إضافية' : 'Additional Details'}
+                              </span>
+                              <p className="leading-relaxed whitespace-pre-line">
+                                {isAr ? act.additionalDetails.ar : act.additionalDetails.en}
                               </p>
                             </div>
                           )}
@@ -3986,7 +4234,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                                         <SafeImage
                                           src={act.image}
                                           alt={isAr ? act.title.ar : act.title.en}
-                                          className="w-20 h-16 rounded-lg object-cover shrink-0 border border-sky-300/20"
+                                          className="w-20 h-16 rounded-lg object-contain bg-[#021327] p-0.5 shrink-0 border border-sky-300/20"
                                         />
                                         <div className="flex-1 min-w-0">
                                           {catInfo && (
@@ -4141,7 +4389,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                                         <SafeImage
                                           src={act.image}
                                           alt={isAr ? act.title.ar : act.title.en}
-                                          className="w-20 h-16 rounded-lg object-cover shrink-0 border border-sky-300/20"
+                                          className="w-20 h-16 rounded-lg object-contain bg-[#021327] p-0.5 shrink-0 border border-sky-300/20"
                                         />
                                         <div className="flex-1 min-w-0 space-y-1.5">
                                           <div className="flex items-center justify-between gap-2">
@@ -4294,13 +4542,21 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                     setDeleteTargetActivity(act);
                     setDeleteReason('');
                   }}
-                  onSubmitDraftForApproval={(activityId) => {
-                    onSubmitActivityForApproval?.(activityId);
+                  onSubmitDraftForApproval={async (activityId) => {
+                    const res = await onSubmitActivityForApproval?.(activityId);
+                    if (res && !res.ok) {
+                      showFeedback(
+                        (isAr ? res.errorAr : res.errorEn) ||
+                          (isAr ? 'تعذر إرسال النشاط للموافقة.' : 'Could not submit draft.')
+                      );
+                      return res;
+                    }
                     showFeedback(
                       isAr
                         ? 'تم إرسال النشاط بانتظار موافقة مدير الموقع للنشر.'
                         : 'Draft submitted to Site Manager for approval.'
                     );
+                    return res;
                   }}
                 />
                 </Suspense>
@@ -4310,6 +4566,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                   language={language}
                   activities={activities}
                   members={members}
+                  eligibleOrganizers={eligibleOrganizers}
                   activityReports={activityReports}
                   onOpenAddActivity={() => openAddActivityModal()}
                   onOpenEditActivity={openEditActivityModal}
@@ -5554,11 +5811,14 @@ export const AccountPage: React.FC<AccountPageProps> = ({
       <GlassModal
         isOpen={Boolean(modalMode)}
         onClose={() => {
+          if (isSubmittingActivity) return;
           setModalMode(null);
           setEditingActivity(null);
+          setActFieldErrors({});
+          setActFormError(null);
         }}
         maxWidthClass={
-          modalMode === 'activity' || modalMode === 'edit-activity' ? 'max-w-xl' : 'max-w-md'
+          modalMode === 'activity' || modalMode === 'edit-activity' ? 'max-w-3xl' : 'max-w-md'
         }
         ariaLabel={
           modalMode === 'news'
@@ -5589,27 +5849,47 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                   ? 'إضافة نشاط جديد'
                   : 'Add New Activity'
                 : modalMode === 'edit-activity'
-                  ? isAr
-                    ? 'تعديل النشاط (يتطلب موافقة مدير الموقع)'
-                    : 'Edit Activity'
+                  ? activeRole === 'supervisor' &&
+                    editingActivity &&
+                    editingActivity.publicationStatus !== 'draft' &&
+                    editingActivity.publicationStatus !== 'rejected'
+                    ? isAr
+                      ? 'تعديل النشاط (يتطلب موافقة مدير الموقع)'
+                      : 'Edit Activity (Requires Approval)'
+                    : isAr
+                      ? 'تعديل بيانات النشاط'
+                      : 'Edit Activity'
                   : isAr
                     ? 'إضافة عضو جديد'
                     : 'Add New Member'}
           </h3>
           <button
             type="button"
+            disabled={isSubmittingActivity}
             onClick={() => {
               setModalMode(null);
               setEditingActivity(null);
+              setActFieldErrors({});
+              setActFormError(null);
             }}
             aria-label={isAr ? 'إغلاق' : 'Close'}
-            className="p-1 rounded-lg hover:bg-sky-950/5 dark:hover:bg-white/10 cursor-pointer"
+            className="p-1 rounded-lg hover:bg-sky-950/5 dark:hover:bg-white/10 cursor-pointer disabled:opacity-50"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <form onSubmit={handleQuickSubmit} className="space-y-4">
+        <form onSubmit={handleQuickSubmit} noValidate className="space-y-4">
+          {actFormError && (modalMode === 'activity' || modalMode === 'edit-activity') && (
+            <div
+              role="alert"
+              className="rounded-xl bg-red-500/12 border border-red-500/35 p-3 text-xs font-semibold text-red-700 dark:text-red-200 flex items-start gap-2"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
+              <span>{actFormError}</span>
+            </div>
+          )}
+
           {modalMode === 'activity' && activeRole === 'supervisor' && (
             <div className="rounded-xl erth-glass-subtle p-3 space-y-2">
               <div className="text-xs font-bold text-[#08203a] dark:text-white">
@@ -5657,385 +5937,837 @@ export const AccountPage: React.FC<AccountPageProps> = ({
               </div>
             )}
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
-              {modalMode === 'member'
-                ? isAr
-                  ? 'اسم العضو'
-                  : 'Member Name'
-                : modalMode === 'activity' || modalMode === 'edit-activity'
-                  ? isAr
-                    ? 'اسم النشاط *'
-                    : 'Activity Title *'
-                  : isAr
-                    ? 'العنوان'
-                    : 'Title'}
-            </label>
-            <input
-              type="text"
-              required
-              value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
-              placeholder={
-                modalMode === 'activity' || modalMode === 'edit-activity'
-                  ? isAr
-                    ? 'مثال: ورشة المهارات القيادية للشباب'
-                    : 'e.g. Youth Leadership Workshop'
-                  : ''
-              }
-              className="w-full h-10 px-3.5 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
-            />
-          </div>
-
-          {(modalMode === 'activity' || modalMode === 'edit-activity') && (
-            <>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
-                    {isAr ? 'مجال النشاط' : 'Category'}
-                  </label>
-                  <select
-                    value={newCategory}
-                    onChange={(e) => setNewCategory(e.target.value as ActivityCategoryId)}
-                    className="w-full h-10 px-3.5 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 dark:[&>option]:bg-[#041d38] dark:[&>option]:text-white text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
-                  >
-                    {ACTIVITY_CATEGORIES.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {isAr ? c.name.ar : c.name.en}
-                      </option>
-                    ))}
-                  </select>
+          {modalMode === 'activity' || modalMode === 'edit-activity' ? (
+            <div className="space-y-4">
+              {/* Section A: Basic Information */}
+              <div className="rounded-2xl erth-glass-subtle p-4 space-y-3 border border-sky-900/10 dark:border-sky-300/18">
+                <div className="flex items-center gap-2 text-xs font-extrabold text-[#08203a] dark:text-white pb-2 border-b border-sky-900/10 dark:border-sky-300/15">
+                  <FileText className="w-4 h-4 text-[#f97316]" />
+                  <span>{isAr ? 'أ. المعلومات الأساسية' : 'A. Basic Information'}</span>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
-                    {isAr ? 'عدد المقاعد المتاحة' : 'Seat Capacity'}
-                  </label>
-                  <input
-                    type="number"
-                    min={5}
-                    max={500}
-                    required
-                    value={actCapacity}
-                    onChange={(e) => setActCapacity(Number(e.target.value) || 40)}
-                    className="w-full h-10 px-3.5 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
-                  />
-                </div>
-              </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
+                      {isAr ? 'اسم النشاط *' : 'Activity Name *'}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={newTitle}
+                      onChange={(e) => {
+                        setNewTitle(e.target.value);
+                        if (actFieldErrors.title) {
+                          setActFieldErrors((prev) => ({ ...prev, title: undefined }));
+                        }
+                      }}
+                      placeholder={
+                        isAr ? 'مثال: ورشة المهارات القيادية للشباب' : 'e.g. Youth Leadership Workshop'
+                      }
+                      className={`w-full h-10 px-3.5 rounded-xl border bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none ${
+                        actFieldErrors.title
+                          ? 'border-red-500 focus:border-red-500'
+                          : 'border-sky-900/15 dark:border-sky-300/25 focus:border-[#0284c7] dark:focus:border-[#38bdf8]'
+                      }`}
+                    />
+                    {actFieldErrors.title && (
+                      <p className="text-[11px] text-red-500 mt-1 font-medium">{actFieldErrors.title}</p>
+                    )}
+                  </div>
 
-              {/* Activity Image Upload & Quick Presets */}
-              <div className="rounded-xl erth-glass-subtle p-3.5 space-y-2.5">
-                <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-sky-50">
-                  <ImageIcon className="w-3.5 h-3.5 text-[#fb923c]" />
-                  <span>{isAr ? 'صورة النشاط' : 'Activity Image'}</span>
-                </label>
-
-                <div className="flex flex-col sm:flex-row items-center gap-3">
-                  <SafeImage
-                    src={actImage}
-                    alt={newTitle || 'Activity preview'}
-                    className="w-24 h-16 rounded-lg object-cover border border-sky-900/15 dark:border-sky-300/25 shrink-0"
-                  />
-                  <div className="flex-1 space-y-2 w-full">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        ref={activityImageInputRef}
-                        type="file"
-                        accept="image/png,image/jpeg,image/jpg"
-                        onChange={(e) => handleActivityImageSelect(e.target.files?.[0])}
-                        className="hidden"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => activityImageInputRef.current?.click()}
-                        className="px-3 py-1.5 rounded-lg border border-sky-900/15 dark:border-sky-300/25 bg-white/70 dark:bg-white/10 hover:border-[#f97316] text-xs font-bold text-[#08203a] dark:text-white inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Upload className="w-3.5 h-3.5 text-[#f97316]" />
-                        <span>{isAr ? 'رفع صورة (PNG/JPG)' : 'Upload Image'}</span>
-                      </button>
-                      <span className="text-[11px] text-slate-500 dark:text-sky-100/65">
-                        {isAr ? 'أو اختر صورة جاهزة:' : 'Or choose preset:'}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {activityImagePresets.map((preset) => (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() => {
-                            setActImage(preset.src);
-                            setActImageError('');
-                          }}
-                          title={isAr ? preset.ar : preset.en}
-                          className={`rounded-md overflow-hidden border-2 transition-all cursor-pointer ${
-                            actImage === preset.src
-                              ? 'border-[#f97316] scale-105'
-                              : 'border-transparent opacity-75 hover:opacity-100'
-                          }`}
-                        >
-                          <SafeImage
-                            src={preset.src}
-                            alt={isAr ? preset.ar : preset.en}
-                            className="w-10 h-7 object-cover"
-                          />
-                        </button>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
+                      {isAr ? 'مجال النشاط *' : 'Category *'}
+                    </label>
+                    <select
+                      value={newCategory}
+                      onChange={(e) => setNewCategory(e.target.value as ActivityCategoryId)}
+                      className="w-full h-10 px-3 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 dark:[&>option]:bg-[#041d38] dark:[&>option]:text-white text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
+                    >
+                      {ACTIVITY_CATEGORIES.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {isAr ? c.name.ar : c.name.en}
+                        </option>
                       ))}
-                    </div>
+                    </select>
                   </div>
                 </div>
-                {actImageError && (
-                  <p className="text-xs text-red-500 font-medium">{actImageError}</p>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
+                    {isAr ? 'وصف النشاط *' : 'Activity Description *'}
+                  </label>
+                  <textarea
+                    rows={3}
+                    required
+                    value={newDesc}
+                    onChange={(e) => {
+                      setNewDesc(e.target.value);
+                      if (actFieldErrors.description) {
+                        setActFieldErrors((prev) => ({ ...prev, description: undefined }));
+                      }
+                    }}
+                    placeholder={
+                      isAr
+                        ? 'اكتب وصفاً واضحاً وشاملاً يوضح أهداف النشاط ومخرجاته للمشاركين...'
+                        : 'Write a clear description of the activity objectives and outcomes...'
+                    }
+                    className={`w-full p-3 rounded-xl border bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none ${
+                      actFieldErrors.description
+                        ? 'border-red-500 focus:border-red-500'
+                        : 'border-sky-900/15 dark:border-sky-300/25 focus:border-[#0284c7] dark:focus:border-[#38bdf8]'
+                    }`}
+                  />
+                  {actFieldErrors.description && (
+                    <p className="text-[11px] text-red-500 mt-1 font-medium">
+                      {actFieldErrors.description}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
+                    <MapPin className="w-3.5 h-3.5 text-[#38bdf8]" />
+                    <span>{isAr ? 'مكان النشاط *' : 'Activity Location *'}</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={actLocation}
+                    onChange={(e) => {
+                      setActLocation(e.target.value);
+                      if (actFieldErrors.location) {
+                        setActFieldErrors((prev) => ({ ...prev, location: undefined }));
+                      }
+                    }}
+                    placeholder={isAr ? 'دار الشباب مراكب قدور - سوق أهراس' : 'Erth Club Main Hall'}
+                    className={`w-full h-10 px-3.5 rounded-xl border bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none ${
+                      actFieldErrors.location
+                        ? 'border-red-500 focus:border-red-500'
+                        : 'border-sky-900/15 dark:border-sky-300/25 focus:border-[#0284c7] dark:focus:border-[#38bdf8]'
+                    }`}
+                  />
+                  {actFieldErrors.location && (
+                    <p className="text-[11px] text-red-500 mt-1 font-medium">{actFieldErrors.location}</p>
+                  )}
+                </div>
+
+                {/* Activity Image Upload Only (full uncropped preview) */}
+                <div className="rounded-xl bg-white/45 dark:bg-[#021327]/45 border border-sky-900/10 dark:border-sky-300/15 p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-sky-50">
+                      <ImageIcon className="w-3.5 h-3.5 text-[#fb923c]" />
+                      <span>{isAr ? 'صورة النشاط' : 'Activity Image'}</span>
+                    </label>
+                    <span className="text-[11px] text-slate-500 dark:text-sky-100/65">
+                      {isAr ? 'PNG, JPG, WebP — حد أقصى 2MB' : 'PNG, JPG, WebP — Max 2MB'}
+                    </span>
+                  </div>
+
+                  <input
+                    ref={activityImageInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/jpg,image/webp"
+                    onChange={(e) => handleActivityImageSelect(e.target.files?.[0])}
+                    className="hidden"
+                  />
+
+                  {actImage ? (
+                    <div className="space-y-3">
+                      <div className="w-full h-52 rounded-xl bg-[#021327] border border-sky-900/15 dark:border-sky-300/25 p-2 flex items-center justify-center overflow-hidden">
+                        <img
+                          src={actImage}
+                          alt={newTitle || (isAr ? 'معاينة صورة النشاط' : 'Activity preview')}
+                          className="max-w-full max-h-full w-auto h-auto object-contain rounded-lg"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => activityImageInputRef.current?.click()}
+                          className="px-3.5 py-2 rounded-lg border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-white/10 hover:border-[#f97316] text-xs font-bold text-[#08203a] dark:text-white inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Upload className="w-3.5 h-3.5 text-[#f97316]" />
+                          <span>{isAr ? 'استبدال الصورة' : 'Replace Image'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleRemoveActivityImage}
+                          className="px-3.5 py-2 rounded-lg border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 text-xs font-bold text-red-600 dark:text-red-300 inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{isAr ? 'إزالة الصورة' : 'Remove Image'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => activityImageInputRef.current?.click()}
+                      className="w-full rounded-xl border-2 border-dashed border-sky-900/20 dark:border-sky-300/30 hover:border-[#f97316] bg-white/40 dark:bg-[#021327]/50 py-7 px-4 flex flex-col items-center justify-center gap-2 text-center transition-colors cursor-pointer"
+                    >
+                      <div className="w-11 h-11 rounded-full bg-orange-500/12 border border-[#f97316]/30 flex items-center justify-center">
+                        <Upload className="w-5 h-5 text-[#f97316]" />
+                      </div>
+                      <span className="text-xs font-bold text-[#08203a] dark:text-white">
+                        {isAr ? 'رفع صورة النشاط من جهازك' : 'Upload Activity Image from Device'}
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-sky-100/70">
+                        {isAr
+                          ? 'تُعرض الصورة كاملة بأبعادها الأصلية دون قص'
+                          : 'Image is displayed in full with its original proportions'}
+                      </span>
+                    </button>
+                  )}
+
+                  {actImageError && (
+                    <p className="text-xs text-red-500 font-medium">{actImageError}</p>
+                  )}
+                </div>
+              </div>
+
+              {/* Section B: Target Audience */}
+              <div className="rounded-2xl erth-glass-subtle p-4 space-y-3 border border-sky-900/10 dark:border-sky-300/18">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-sky-900/10 dark:border-sky-300/15">
+                  <div className="flex items-center gap-2 text-xs font-extrabold text-[#08203a] dark:text-white">
+                    <Users className="w-4 h-4 text-[#f97316]" />
+                    <span>{isAr ? 'ب. الفئة المستهدفة' : 'B. Target Audience'}</span>
+                  </div>
+                  {(() => {
+                    const preview = formatAgeRangeBilingual(
+                      actMinAge.trim() ? Number(actMinAge) : undefined,
+                      actMaxAge.trim() ? Number(actMaxAge) : undefined
+                    );
+                    return preview ? (
+                      <span className="text-[11px] font-bold text-[#0284c7] dark:text-[#38bdf8] tabular-nums">
+                        {isAr ? `المعاينة: ${preview.ar}` : `Preview: ${preview.en}`}
+                      </span>
+                    ) : null;
+                  })()}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
+                      {isAr ? 'الحد الأدنى للعمر (سنة)' : 'Minimum Age (years)'}
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={120}
+                      value={actMinAge}
+                      onChange={(e) => {
+                        setActMinAge(e.target.value);
+                        if (actFieldErrors.minAge) {
+                          setActFieldErrors((prev) => ({ ...prev, minAge: undefined }));
+                        }
+                      }}
+                      placeholder={isAr ? 'مثال: 12' : 'e.g. 12'}
+                      className={`w-full h-10 px-3.5 rounded-xl border bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none tabular-nums ${
+                        actFieldErrors.minAge
+                          ? 'border-red-500'
+                          : 'border-sky-900/15 dark:border-sky-300/25 focus:border-[#0284c7]'
+                      }`}
+                    />
+                    {actFieldErrors.minAge && (
+                      <p className="text-[11px] text-red-500 mt-1 font-medium">{actFieldErrors.minAge}</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
+                      {isAr ? 'الحد الأقصى للعمر (سنة)' : 'Maximum Age (years)'}
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={120}
+                      value={actMaxAge}
+                      onChange={(e) => {
+                        setActMaxAge(e.target.value);
+                        if (actFieldErrors.maxAge) {
+                          setActFieldErrors((prev) => ({ ...prev, maxAge: undefined }));
+                        }
+                      }}
+                      placeholder={isAr ? 'مثال: 18' : 'e.g. 18'}
+                      className={`w-full h-10 px-3.5 rounded-xl border bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none tabular-nums ${
+                        actFieldErrors.maxAge
+                          ? 'border-red-500'
+                          : 'border-sky-900/15 dark:border-sky-300/25 focus:border-[#0284c7]'
+                      }`}
+                    />
+                    {actFieldErrors.maxAge && (
+                      <p className="text-[11px] text-red-500 mt-1 font-medium">{actFieldErrors.maxAge}</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Section C: Capacity & Registration */}
+              <div className="rounded-2xl erth-glass-subtle p-4 space-y-3 border border-sky-900/10 dark:border-sky-300/18">
+                <div className="flex items-center gap-2 text-xs font-extrabold text-[#08203a] dark:text-white pb-2 border-b border-sky-900/10 dark:border-sky-300/15">
+                  <ClipboardList className="w-4 h-4 text-[#38bdf8]" />
+                  <span>{isAr ? 'ج. السعة والتسجيل' : 'C. Capacity & Registration'}</span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
+                      {isAr ? 'الحد الأقصى للمقاعد المتاحة *' : 'Maximum Seats *'}
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={2000}
+                      required
+                      value={actCapacity}
+                      onChange={(e) => {
+                        setActCapacity(e.target.value);
+                        if (actFieldErrors.capacity) {
+                          setActFieldErrors((prev) => ({ ...prev, capacity: undefined }));
+                        }
+                      }}
+                      className={`w-full h-10 px-3.5 rounded-xl border bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none tabular-nums ${
+                        actFieldErrors.capacity
+                          ? 'border-red-500'
+                          : 'border-sky-900/15 dark:border-sky-300/25 focus:border-[#0284c7]'
+                      }`}
+                    />
+                    {actFieldErrors.capacity && (
+                      <p className="text-[11px] text-red-500 mt-1 font-medium">{actFieldErrors.capacity}</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
+                      <Calendar className="w-3.5 h-3.5 text-[#f97316]" />
+                      <span>{isAr ? 'آخر أجل للتسجيل' : 'Registration Deadline'}</span>
+                    </label>
+                    <input
+                      type="date"
+                      value={actDeadline}
+                      max={actEndDate || undefined}
+                      onChange={(e) => {
+                        setActDeadline(e.target.value);
+                        if (actFieldErrors.registrationDeadline) {
+                          setActFieldErrors((prev) => ({ ...prev, registrationDeadline: undefined }));
+                        }
+                      }}
+                      className={`w-full h-10 px-3.5 rounded-xl border bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none ${
+                        actFieldErrors.registrationDeadline
+                          ? 'border-red-500'
+                          : 'border-sky-900/15 dark:border-sky-300/25 focus:border-[#0284c7]'
+                      }`}
+                    />
+                    {actFieldErrors.registrationDeadline && (
+                      <p className="text-[11px] text-red-500 mt-1 font-medium">
+                        {actFieldErrors.registrationDeadline}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {modalMode === 'edit-activity' && editingActivity && (
+                  <div className="rounded-xl bg-white/50 dark:bg-[#021327]/50 border border-sky-900/10 dark:border-sky-300/15 p-3 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs font-bold text-[#08203a] dark:text-white tabular-nums">
+                      <span>
+                        {isAr
+                          ? 'عدد المسجلين الحالي (للقراءة فقط من قاعدة البيانات)'
+                          : 'Current Registered Count (Read-only from DB)'}
+                      </span>
+                      <span className="text-[#f97316] dark:text-[#fb923c]">
+                        {editingActivity.participantsCount} / {Math.max(1, Number(actCapacity) || editingActivity.capacity)}
+                      </span>
+                    </div>
+                    <TideProgressBar
+                      value={editingActivity.participantsCount}
+                      max={Math.max(1, Number(actCapacity) || editingActivity.capacity)}
+                      heightClass="h-1.5"
+                    />
+                  </div>
                 )}
-              </div>
-
-              {/* Location */}
-              <div>
-                <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
-                  <MapPin className="w-3.5 h-3.5 text-[#38bdf8]" />
-                  <span>{isAr ? 'مكان النشاط *' : 'Activity Location *'}</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={actLocation}
-                  onChange={(e) => setActLocation(e.target.value)}
-                  placeholder={isAr ? 'دار الشباب مراكب قدور - سوق أهراس' : 'Erth Club Main Hall'}
-                  className="w-full h-10 px-3.5 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
-                />
-              </div>
-
-              {/* Start Date & End Date */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
-                    <Calendar className="w-3.5 h-3.5 text-[#38bdf8]" />
-                    <span>{isAr ? 'تاريخ البداية *' : 'Start Date *'}</span>
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={actStartDate}
-                    onChange={(e) => setActStartDate(e.target.value)}
-                    className="w-full h-10 px-3.5 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
-                  />
-                </div>
-                <div>
-                  <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
-                    <Calendar className="w-3.5 h-3.5 text-[#fb923c]" />
-                    <span>{isAr ? 'تاريخ النهاية *' : 'End Date *'}</span>
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={actEndDate}
-                    min={actStartDate || undefined}
-                    onChange={(e) => setActEndDate(e.target.value)}
-                    className="w-full h-10 px-3.5 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
-                  />
-                </div>
-              </div>
-
-              {/* Day / Schedule & Exact Time */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
-                    <Clock className="w-3.5 h-3.5 text-[#38bdf8]" />
-                    <span>{isAr ? 'أيام الانعقاد' : 'Schedule Days'}</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={actDayLabel}
-                    onChange={(e) => setActDayLabel(e.target.value)}
-                    placeholder={isAr ? 'مثال: كل سبت وأربعاء' : 'e.g. Saturdays & Wednesdays'}
-                    className="w-full h-10 px-3.5 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
-                  />
-                </div>
-                <div>
-                  <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
-                    <Clock className="w-3.5 h-3.5 text-[#fb923c]" />
-                    <span>{isAr ? 'وقت النشاط *' : 'Activity Time *'}</span>
-                  </label>
-                  <input
-                    type="time"
-                    required
-                    value={actTime}
-                    onChange={(e) => setActTime(e.target.value)}
-                    className="w-full h-10 px-3.5 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
-                  />
-                </div>
-              </div>
-
-              {/* Registration Deadline & Participation Conditions */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
-                    <Calendar className="w-3.5 h-3.5 text-[#f97316]" />
-                    <span>{isAr ? 'آخر أجل للتسجيل' : 'Registration Deadline'}</span>
-                  </label>
-                  <input
-                    type="date"
-                    value={actDeadline}
-                    onChange={(e) => setActDeadline(e.target.value)}
-                    className="w-full h-10 px-3.5 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
-                  />
-                </div>
 
                 <div>
-                  <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
-                    <ClipboardList className="w-3.5 h-3.5 text-[#38bdf8]" />
-                    <span>{isAr ? 'شروط المشاركة' : 'Participation Conditions'}</span>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
+                    {isAr ? 'شروط المشاركة (اختياري)' : 'Participation Conditions (optional)'}
                   </label>
-                  <input
-                    type="text"
+                  <textarea
+                    rows={2}
                     value={actConditions}
                     onChange={(e) => setActConditions(e.target.value)}
                     placeholder={
                       isAr
-                        ? 'مثال: العمر 16-30 سنة، الالتزام بالحضور'
-                        : 'e.g. Ages 16-30, full attendance'
+                        ? 'مثال: الالتزام بالحضور في جميع الجلسات، إحضار الحاسوب الشخصي...'
+                        : 'e.g. Full attendance required, bring laptop...'
                     }
-                    className="w-full h-10 px-3.5 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
+                    className="w-full p-3 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7]"
                   />
                 </div>
               </div>
 
-              {/* Detailed Program */}
-              <div>
-                <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
-                  <FileText className="w-3.5 h-3.5 text-[#fb923c]" />
-                  <span>{isAr ? 'البرنامج التفصيلي للنشاط' : 'Detailed Program'}</span>
-                </label>
-                <textarea
-                  rows={2}
-                  value={actDetailedProgram}
-                  onChange={(e) => setActDetailedProgram(e.target.value)}
-                  placeholder={
-                    isAr
-                      ? 'اذكر محاور البرنامج وتوزيع الحصص والمراحل الزمنية...'
-                      : 'Outline sessions, timeline milestones, and workshops...'
-                  }
-                  className="w-full p-3 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
-                />
-              </div>
-            </>
-          )}
+              {/* Section D: Schedule */}
+              <div className="rounded-2xl erth-glass-subtle p-4 space-y-3 border border-sky-900/10 dark:border-sky-300/18">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-sky-900/10 dark:border-sky-300/15">
+                  <div className="flex items-center gap-2 text-xs font-extrabold text-[#08203a] dark:text-white">
+                    <Clock className="w-4 h-4 text-[#fb923c]" />
+                    <span>{isAr ? 'د. الجدول الزمني والمواعيد' : 'D. Schedule'}</span>
+                  </div>
+                  <span className="text-[11px] font-semibold text-[#0284c7] dark:text-[#38bdf8] tabular-nums">
+                    {(() => {
+                      const preview = formatScheduleBilingual({
+                        days: actScheduleDays,
+                        time: actTime,
+                        isRecurring: actIsRecurring,
+                        customDayLabel: actDayLabel,
+                      });
+                      return isAr ? preview.ar : preview.en;
+                    })()}
+                  </span>
+                </div>
 
-          {modalMode === 'member' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
+                      {isAr ? 'تاريخ البداية *' : 'Start Date *'}
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={actStartDate}
+                      onChange={(e) => {
+                        setActStartDate(e.target.value);
+                        if (actFieldErrors.startDate) {
+                          setActFieldErrors((prev) => ({ ...prev, startDate: undefined }));
+                        }
+                      }}
+                      className={`w-full h-10 px-3 rounded-xl border bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none ${
+                        actFieldErrors.startDate
+                          ? 'border-red-500'
+                          : 'border-sky-900/15 dark:border-sky-300/25 focus:border-[#0284c7]'
+                      }`}
+                    />
+                    {actFieldErrors.startDate && (
+                      <p className="text-[11px] text-red-500 mt-1 font-medium">{actFieldErrors.startDate}</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
+                      {isAr ? 'تاريخ النهاية *' : 'End Date *'}
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={actEndDate}
+                      min={actStartDate || undefined}
+                      onChange={(e) => {
+                        setActEndDate(e.target.value);
+                        if (actFieldErrors.endDate) {
+                          setActFieldErrors((prev) => ({ ...prev, endDate: undefined }));
+                        }
+                      }}
+                      className={`w-full h-10 px-3 rounded-xl border bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none ${
+                        actFieldErrors.endDate
+                          ? 'border-red-500'
+                          : 'border-sky-900/15 dark:border-sky-300/25 focus:border-[#0284c7]'
+                      }`}
+                    />
+                    {actFieldErrors.endDate && (
+                      <p className="text-[11px] text-red-500 mt-1 font-medium">{actFieldErrors.endDate}</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
+                      {isAr ? 'وقت النشاط *' : 'Activity Time *'}
+                    </label>
+                    <input
+                      type="time"
+                      required
+                      value={actTime}
+                      onChange={(e) => {
+                        setActTime(e.target.value);
+                        if (actFieldErrors.scheduleTime) {
+                          setActFieldErrors((prev) => ({ ...prev, scheduleTime: undefined }));
+                        }
+                      }}
+                      className={`w-full h-10 px-3 rounded-xl border bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none ${
+                        actFieldErrors.scheduleTime
+                          ? 'border-red-500'
+                          : 'border-sky-900/15 dark:border-sky-300/25 focus:border-[#0284c7]'
+                      }`}
+                    />
+                    {actFieldErrors.scheduleTime && (
+                      <p className="text-[11px] text-red-500 mt-1 font-medium">
+                        {actFieldErrors.scheduleTime}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Days of week chips */}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-slate-700 dark:text-sky-50">
+                      {isAr ? 'أيام انعقاد النشاط *' : 'Activity Days *'}
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-sky-100 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={actIsRecurring}
+                        onChange={(e) => setActIsRecurring(e.target.checked)}
+                        className="accent-[#f97316] w-3.5 h-3.5"
+                      />
+                      <Repeat className="w-3.5 h-3.5 text-[#f97316]" />
+                      <span>{isAr ? 'جدول أسبوعي متكرر' : 'Recurring weekly'}</span>
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {WEEKDAY_OPTIONS.map((day) => {
+                      const active = actScheduleDays.includes(day.id);
+                      return (
+                        <button
+                          key={day.id}
+                          type="button"
+                          onClick={() => toggleScheduleDay(day.id)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#f97316] text-white border-[#f97316]'
+                              : 'bg-white/60 dark:bg-[#021327]/50 border-sky-900/15 dark:border-sky-300/25 text-slate-700 dark:text-sky-100 hover:border-[#38bdf8]'
+                          }`}
+                        >
+                          {isAr ? day.ar : day.en}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {actFieldErrors.scheduleDays && (
+                    <p className="text-[11px] text-red-500 font-medium">{actFieldErrors.scheduleDays}</p>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
+                      {isAr ? 'وصف إضافي للمواعيد (اختياري)' : 'Custom Day Label (optional)'}
+                    </label>
+                    <input
+                      type="text"
+                      value={actDayLabel}
+                      onChange={(e) => setActDayLabel(e.target.value)}
+                      placeholder={
+                        isAr ? 'مثال: السبت الأول من كل شهر' : 'e.g. First Saturday monthly'
+                      }
+                      className="w-full h-9 px-3 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
+                      {isAr ? 'الجدول التفصيلي للجلسات (اختياري)' : 'Detailed Multi-session Schedule'}
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={actDetailedSchedule}
+                      onChange={(e) => setActDetailedSchedule(e.target.value)}
+                      placeholder={
+                        isAr
+                          ? 'مثال: الحصة 1: السبت 10:00 — الحصة 2: الأربعاء 14:00'
+                          : 'e.g. Session 1: Sat 10:00 — Session 2: Wed 14:00'
+                      }
+                      className="w-full p-2.5 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Section E: Activity Program */}
+              <div className="rounded-2xl erth-glass-subtle p-4 space-y-3 border border-sky-900/10 dark:border-sky-300/18">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-sky-900/10 dark:border-sky-300/15">
+                  <div className="flex items-center gap-2 text-xs font-extrabold text-[#08203a] dark:text-white">
+                    <ListChecks className="w-4 h-4 text-[#f97316]" />
+                    <span>{isAr ? 'هـ. برنامج النشاط والتفاصيل الإضافية' : 'E. Activity Program'}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={addProgramSection}
+                    className="px-2.5 py-1 rounded-lg border border-[#38bdf8]/45 bg-sky-500/10 text-[11px] font-bold text-[#0284c7] dark:text-[#38bdf8] inline-flex items-center gap-1 cursor-pointer hover:bg-[#0284c7] hover:text-white transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{isAr ? 'إضافة محور / مرحلة' : 'Add Program Section'}</span>
+                  </button>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
+                    {isAr ? 'ملخص البرنامج التفصيلي' : 'Detailed Program Overview'}
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={actDetailedProgram}
+                    onChange={(e) => setActDetailedProgram(e.target.value)}
+                    placeholder={
+                      isAr
+                        ? 'اذكر محاور البرنامج العامة وتوزيع الحصص والمراحل الزمنية...'
+                        : 'Outline overall sessions, milestones, and workshops...'
+                    }
+                    className="w-full p-3 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7]"
+                  />
+                </div>
+
+                {actProgramSections.length > 0 && (
+                  <div className="space-y-2">
+                    {actProgramSections.map((sec, idx) => (
+                      <div
+                        key={sec.id}
+                        className="rounded-xl bg-white/50 dark:bg-[#021327]/50 border border-sky-900/10 dark:border-sky-300/15 p-3 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-[#f97316]">
+                            {isAr ? `المحور / الجلسة ${idx + 1}` : `Section ${idx + 1}`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => removeProgramSection(sec.id)}
+                            aria-label={isAr ? 'حذف المحور' : 'Remove section'}
+                            className="p-1 rounded-md text-red-500 hover:bg-red-500/10 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <input
+                            type="text"
+                            value={sec.title}
+                            onChange={(e) => updateProgramSection(sec.id, { title: e.target.value })}
+                            placeholder={isAr ? 'عنوان المحور / الجلسة' : 'Section title'}
+                            className="sm:col-span-2 h-9 px-3 rounded-lg border border-sky-900/15 dark:border-sky-300/25 bg-white/80 dark:bg-[#041d38] text-xs text-slate-900 dark:text-white"
+                          />
+                          <input
+                            type="text"
+                            value={sec.timing || ''}
+                            onChange={(e) => updateProgramSection(sec.id, { timing: e.target.value })}
+                            placeholder={isAr ? 'التوقيت (مثال: 10:00–11:30)' : 'Timing'}
+                            className="h-9 px-3 rounded-lg border border-sky-900/15 dark:border-sky-300/25 bg-white/80 dark:bg-[#041d38] text-xs text-slate-900 dark:text-white"
+                          />
+                        </div>
+                        <input
+                          type="text"
+                          value={sec.details || ''}
+                          onChange={(e) => updateProgramSection(sec.id, { details: e.target.value })}
+                          placeholder={isAr ? 'وصف مختصر للمحور (اختياري)' : 'Brief details (optional)'}
+                          className="w-full h-9 px-3 rounded-lg border border-sky-900/15 dark:border-sky-300/25 bg-white/80 dark:bg-[#041d38] text-xs text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
+                    {isAr ? 'تفاصيل وإرشادات إضافية (اختياري)' : 'Additional Details & Instructions'}
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={actAdditionalDetails}
+                    onChange={(e) => setActAdditionalDetails(e.target.value)}
+                    placeholder={
+                      isAr
+                        ? 'ملاحظات للمشاركين، مستلزمات مطلوبة، أو معلومات تواصل إضافية...'
+                        : 'Participant notes, required materials, or extra guidance...'
+                    }
+                    className="w-full p-3 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7]"
+                  />
+                </div>
+              </div>
+
+              {/* Section F: Supervision */}
+              <div className="rounded-2xl erth-glass-subtle p-4 space-y-2.5 border border-sky-900/10 dark:border-sky-300/18">
+                <div className="flex items-center gap-2 text-xs font-extrabold text-[#08203a] dark:text-white pb-2 border-b border-sky-900/10 dark:border-sky-300/15">
+                  <UserCheck className="w-4 h-4 text-[#38bdf8]" />
+                  <span>{isAr ? 'و. الإشراف والتنظيم' : 'F. Supervision'}</span>
+                </div>
+
+                <div className="rounded-xl bg-white/45 dark:bg-[#021327]/45 border border-sky-900/10 dark:border-sky-300/15 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div>
+                    <span className="font-bold text-[#08203a] dark:text-white block">
+                      {modalMode === 'edit-activity' && editingActivity
+                        ? isAr
+                          ? editingActivity.supervisor.ar
+                          : editingActivity.supervisor.en
+                        : effectiveFullName}
+                    </span>
+                    {(modalMode === 'edit-activity' && editingActivity
+                      ? editingActivity.supervisorEmail
+                      : effectiveEmail) && (
+                      <span className="text-slate-500 dark:text-sky-100/70" dir="ltr">
+                        {modalMode === 'edit-activity' && editingActivity
+                          ? editingActivity.supervisorEmail
+                          : effectiveEmail}
+                      </span>
+                    )}
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0284c7] dark:text-[#38bdf8]">
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {modalMode === 'edit-activity'
+                        ? isAr
+                          ? 'يُحتفظ بالمشرف الأصلي عند التعديل'
+                          : 'Original supervisor preserved on edit'
+                        : isAr
+                          ? 'يُعيَّن تلقائياً بحساب المنشئ'
+                          : 'Auto-assigned to your account'}
+                    </span>
+                  </span>
+                </div>
+              </div>
+
+              {modalMode === 'edit-activity' &&
+                activeRole === 'supervisor' &&
+                editingActivity &&
+                editingActivity.publicationStatus !== 'draft' &&
+                editingActivity.publicationStatus !== 'rejected' && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
+                      {isAr ? 'سبب طلب التعديل (لمدير الموقع)' : 'Reason for Edit Request (for Site Manager)'}
+                    </label>
+                    <input
+                      type="text"
+                      value={actEditReason}
+                      onChange={(e) => setActEditReason(e.target.value)}
+                      placeholder={isAr ? 'توضيح سبب التعديل المطلوب...' : 'Brief reason for this edit...'}
+                      className="w-full h-10 px-3.5 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
+                    />
+                  </div>
+                )}
+            </div>
+          ) : (
             <>
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
-                  {isAr ? 'البريد الإلكتروني' : 'Email'}
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={newMemberEmail}
-                  onChange={(e) => setNewMemberEmail(e.target.value)}
-                  placeholder="name@example.com"
-                  className="w-full h-10 px-3.5 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-sky-100/45 focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
-                  {isAr ? 'الصلاحية' : 'Role'}
-                </label>
-                <select
-                  value={newMemberRole}
-                  onChange={(e) => setNewMemberRole(e.target.value as AccountRole)}
-                  className="w-full h-10 px-3.5 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 dark:[&>option]:bg-[#041d38] dark:[&>option]:text-white text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
-                >
-                  <option value="member">{isAr ? 'عضو' : 'Member'}</option>
-                  <option value="supervisor">{isAr ? 'منظم نشاط' : 'Activity Organizer'}</option>
-                  <option value="admin">{isAr ? 'مدير الموقع' : 'Admin'}</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
-                  {isAr ? 'كلمة السر الأولية (اختياري — 6 أحرف فأكثر)' : 'Initial Password (Optional, min 6 chars)'}
-                </label>
-                <input
-                  type="password"
-                  minLength={6}
-                  dir="ltr"
-                  value={newMemberPassword}
-                  onChange={(e) => setNewMemberPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full h-10 px-3.5 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
-                />
-              </div>
-            </>
-          ) : (
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
-                {isAr ? 'التفاصيل' : 'Description'}
-              </label>
-              <textarea
-                rows={3}
-                value={newDesc}
-                onChange={(e) => setNewDesc(e.target.value)}
-                className="w-full p-3 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
-              />
-            </div>
-          )}
-
-          {modalMode === 'edit-activity' &&
-            activeRole === 'supervisor' &&
-            editingActivity &&
-            editingActivity.publicationStatus !== 'draft' &&
-            editingActivity.publicationStatus !== 'rejected' && (
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
-                  {isAr ? 'سبب طلب التعديل (لمدير الموقع)' : 'Reason for Edit Request (for Site Manager)'}
+                  {modalMode === 'member'
+                    ? isAr
+                      ? 'اسم العضو'
+                      : 'Member Name'
+                    : isAr
+                      ? 'العنوان'
+                      : 'Title'}
                 </label>
                 <input
                   type="text"
-                  value={actEditReason}
-                  onChange={(e) => setActEditReason(e.target.value)}
-                  placeholder={isAr ? 'توضيح سبب التعديل المطلوب...' : 'Brief reason for this edit...'}
+                  required
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
                   className="w-full h-10 px-3.5 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
                 />
               </div>
-            )}
+
+              {modalMode === 'member' ? (
+                <>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
+                      {isAr ? 'البريد الإلكتروني' : 'Email'}
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={newMemberEmail}
+                      onChange={(e) => setNewMemberEmail(e.target.value)}
+                      placeholder="name@example.com"
+                      className="w-full h-10 px-3.5 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-sky-100/45 focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
+                      {isAr ? 'الصلاحية' : 'Role'}
+                    </label>
+                    <select
+                      value={newMemberRole}
+                      onChange={(e) => setNewMemberRole(e.target.value as AccountRole)}
+                      className="w-full h-10 px-3.5 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 dark:[&>option]:bg-[#041d38] dark:[&>option]:text-white text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
+                    >
+                      <option value="member">{isAr ? 'عضو' : 'Member'}</option>
+                      <option value="supervisor">{isAr ? 'منظم نشاط' : 'Activity Organizer'}</option>
+                      <option value="admin">{isAr ? 'مدير الموقع' : 'Admin'}</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
+                      {isAr ? 'كلمة السر الأولية (اختياري — 6 أحرف فأكثر)' : 'Initial Password (Optional, min 6 chars)'}
+                    </label>
+                    <input
+                      type="password"
+                      minLength={6}
+                      dir="ltr"
+                      value={newMemberPassword}
+                      onChange={(e) => setNewMemberPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full h-10 px-3.5 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
+                    />
+                  </div>
+                </>
+              ) : (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1.5">
+                    {isAr ? 'التفاصيل' : 'Description'}
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={newDesc}
+                    onChange={(e) => setNewDesc(e.target.value)}
+                    className="w-full p-3 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0284c7] dark:focus:border-[#38bdf8]"
+                  />
+                </div>
+              )}
+            </>
+          )}
 
           <div className="flex justify-end gap-2 pt-2">
             <motion.button
               type="button"
+              disabled={isSubmittingActivity}
               whileTap={tactileTap}
               onClick={() => {
                 setModalMode(null);
                 setEditingActivity(null);
+                setActFieldErrors({});
+                setActFormError(null);
               }}
-              className="px-4 py-2 rounded-xl border border-sky-900/15 dark:border-sky-300/25 text-xs font-semibold cursor-pointer"
+              className="px-4 py-2 rounded-xl border border-sky-900/15 dark:border-sky-300/25 text-xs font-semibold cursor-pointer disabled:opacity-50"
             >
               {isAr ? 'إلغاء' : 'Cancel'}
             </motion.button>
             <motion.button
               type="submit"
+              disabled={isSubmittingActivity}
               whileTap={tactileTap}
-              className="px-5 py-2 rounded-xl bg-gradient-to-l from-[#f97316] to-[#ea580c] hover:from-[#fb923c] hover:to-[#f97316] text-white text-xs font-bold shadow-[0_6px_20px_rgba(249,115,22,0.4)] cursor-pointer"
+              className="px-5 py-2 rounded-xl bg-gradient-to-l from-[#f97316] to-[#ea580c] hover:from-[#fb923c] hover:to-[#f97316] text-white text-xs font-bold shadow-[0_6px_20px_rgba(249,115,22,0.4)] cursor-pointer disabled:opacity-60"
             >
-              {modalMode === 'edit-activity' &&
-              activeRole === 'supervisor' &&
-              editingActivity &&
-              editingActivity.publicationStatus !== 'draft' &&
-              editingActivity.publicationStatus !== 'rejected'
+              {isSubmittingActivity
                 ? isAr
-                  ? 'إرسال طلب التعديل للمراجعة'
-                  : 'Submit Edit for Approval'
-                : modalMode === 'activity' &&
+                  ? 'جاري الحفظ...'
+                  : 'Saving...'
+                : modalMode === 'edit-activity' &&
                     activeRole === 'supervisor' &&
-                    actPubStatusChoice === 'draft'
+                    editingActivity &&
+                    editingActivity.publicationStatus !== 'draft' &&
+                    editingActivity.publicationStatus !== 'rejected'
                   ? isAr
-                    ? 'حفظ كمسودة'
-                    : 'Save Draft'
-                  : modalMode === 'activity' && activeRole === 'supervisor'
+                    ? 'إرسال طلب التعديل للمراجعة'
+                    : 'Submit Edit for Approval'
+                  : modalMode === 'activity' &&
+                      activeRole === 'supervisor' &&
+                      actPubStatusChoice === 'draft'
                     ? isAr
-                      ? 'إرسال للموافقة'
-                      : 'Submit for Approval'
-                    : isAr
-                      ? 'حفظ'
-                      : 'Save'}
+                      ? 'حفظ كمسودة'
+                      : 'Save Draft'
+                    : modalMode === 'activity' && activeRole === 'supervisor'
+                      ? isAr
+                        ? 'إرسال للموافقة'
+                        : 'Submit for Approval'
+                      : isAr
+                        ? 'حفظ النشاط'
+                        : 'Save'}
             </motion.button>
           </div>
         </form>

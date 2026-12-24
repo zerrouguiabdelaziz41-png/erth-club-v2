@@ -13,6 +13,7 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Code,
   Compass,
   Cpu,
@@ -28,6 +29,7 @@ import {
   Laptop,
   Leaf,
   Lightbulb,
+  ListChecks,
   Mail,
   MapPin,
   Megaphone,
@@ -37,6 +39,7 @@ import {
   PenLine,
   Phone,
   Recycle,
+  Repeat,
   Search,
   ShieldCheck,
   Sparkles,
@@ -57,6 +60,7 @@ import {
   PageId,
   SiteContentConfig,
 } from '../types';
+import { formatAgeRangeBilingual, formatSlashDate } from '../services/activitySupabase';
 import { SafeImage } from '../components/SafeImage';
 import {
   ERTH_EASE,
@@ -394,7 +398,7 @@ export const ActivitiesPage: React.FC<ActivitiesPageProps> = ({
           <SafeImage
             src={siteContent?.media?.activitiesBannerImage || IMAGES.heroSunset}
             alt={isAr ? activeActivity.title.ar : activeActivity.title.en}
-            className="absolute inset-0 w-full h-full object-cover opacity-80"
+            className="absolute inset-0 w-full h-full object-contain bg-[#03172e] opacity-80"
           />
           <div
             className={`absolute inset-0 ${
@@ -462,12 +466,16 @@ export const ActivitiesPage: React.FC<ActivitiesPageProps> = ({
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
               {/* Right Column in RTL: Activity Details Sidebar */}
               <div className="lg:col-span-4 space-y-5">
-                <div className="rounded-2xl overflow-hidden border border-sky-900/15 dark:border-sky-300/25 h-48 bg-[#03172e]">
-                  <SafeImage
-                    src={activeActivity.image}
-                    alt={isAr ? activeActivity.title.ar : activeActivity.title.en}
-                    className="w-full h-full object-cover"
-                  />
+                <div className="rounded-2xl overflow-hidden border border-sky-900/15 dark:border-sky-300/25 h-48 sm:h-56 bg-[#03172e] flex items-center justify-center p-2">
+                  {activeActivity.image ? (
+                    <SafeImage
+                      src={activeActivity.image}
+                      alt={isAr ? activeActivity.title.ar : activeActivity.title.en}
+                      className="max-w-full max-h-full w-auto h-auto object-contain rounded-lg"
+                    />
+                  ) : (
+                    <CatIcon className="w-12 h-12 text-[#38bdf8]/60" />
+                  )}
                 </div>
 
                 <div>
@@ -481,97 +489,217 @@ export const ActivitiesPage: React.FC<ActivitiesPageProps> = ({
                   </div>
 
                   <div className="divide-y divide-sky-900/10 dark:divide-sky-300/18 text-sm">
-                    <div className="py-3.5 flex items-start justify-between gap-4">
-                      <span className="inline-flex items-center gap-2 font-bold text-[#08203a] dark:text-white shrink-0">
-                        <Users className="w-4 h-4 text-[#f97316] dark:text-[#fb923c]" />
-                        <span>{isAr ? 'الفئة العمرية' : 'Age Group'}</span>
-                      </span>
-                      <span className="text-slate-600 dark:text-sky-100/80 text-end tabular-nums">
-                        {activeActivity.ageGroup
-                          ? isAr
-                            ? activeActivity.ageGroup.ar
-                            : activeActivity.ageGroup.en
-                          : isAr
-                            ? 'من 12 إلى 18 سنة'
-                            : '12 to 18 Years'}
-                      </span>
-                    </div>
+                    {(() => {
+                      const computedAge =
+                        formatAgeRangeBilingual(activeActivity.minAge, activeActivity.maxAge) ||
+                        activeActivity.ageGroup;
+                      const ageText = computedAge
+                        ? isAr
+                          ? computedAge.ar
+                          : computedAge.en
+                        : '';
+                      const locationText = isAr
+                        ? activeActivity.location?.ar?.trim()
+                        : activeActivity.location?.en?.trim();
+                      const dateRangeText =
+                        activeActivity.startDate && activeActivity.endDate
+                          ? `${formatSlashDate(activeActivity.startDate)} - ${formatSlashDate(activeActivity.endDate)}`
+                          : activeActivity.startDate
+                            ? formatSlashDate(activeActivity.startDate)
+                            : activeActivity.dateRange?.trim() || '';
+                      const scheduleText = isAr
+                        ? activeActivity.schedule?.ar?.trim()
+                        : activeActivity.schedule?.en?.trim();
+                      const detailedScheduleText = activeActivity.detailedSchedule
+                        ? (isAr ? activeActivity.detailedSchedule.ar : activeActivity.detailedSchedule.en).trim()
+                        : '';
+                      const supervisorText = isAr
+                        ? activeActivity.supervisor?.ar?.trim()
+                        : activeActivity.supervisor?.en?.trim();
+                      const descriptionText = isAr
+                        ? activeActivity.description?.ar?.trim()
+                        : activeActivity.description?.en?.trim();
+                      const conditionsText = activeActivity.conditions
+                        ? (isAr ? activeActivity.conditions.ar : activeActivity.conditions.en).trim()
+                        : '';
+                      const detailedProgramText = activeActivity.detailedProgram
+                        ? (isAr ? activeActivity.detailedProgram.ar : activeActivity.detailedProgram.en).trim()
+                        : '';
+                      const programSections = activeActivity.programSections || [];
+                      const additionalText = activeActivity.additionalDetails
+                        ? (isAr ? activeActivity.additionalDetails.ar : activeActivity.additionalDetails.en).trim()
+                        : '';
 
-                    <div className="py-3.5 flex items-start justify-between gap-4">
-                      <span className="inline-flex items-center gap-2 font-bold text-[#08203a] dark:text-white shrink-0">
-                        <MapPin className="w-4 h-4 text-[#f97316] dark:text-[#fb923c]" />
-                        <span>{isAr ? 'المكان' : 'Location'}</span>
-                      </span>
-                      <span className="text-slate-600 dark:text-sky-100/80 text-end">
-                        {isAr ? activeActivity.location.ar : activeActivity.location.en}
-                      </span>
-                    </div>
+                      return (
+                        <>
+                          {ageText && (
+                            <div className="py-3.5 flex items-start justify-between gap-4">
+                              <span className="inline-flex items-center gap-2 font-bold text-[#08203a] dark:text-white shrink-0">
+                                <Users className="w-4 h-4 text-[#f97316] dark:text-[#fb923c]" />
+                                <span>{isAr ? 'الفئة العمرية' : 'Age Group'}</span>
+                              </span>
+                              <span className="text-slate-600 dark:text-sky-100/80 text-end tabular-nums">
+                                {ageText}
+                              </span>
+                            </div>
+                          )}
 
-                    <div className="py-3.5 flex items-start justify-between gap-4">
-                      <span className="inline-flex items-center gap-2 font-bold text-[#08203a] dark:text-white shrink-0">
-                        <Calendar className="w-4 h-4 text-[#f97316] dark:text-[#fb923c]" />
-                        <span>{isAr ? 'المواعيد' : 'Schedule'}</span>
-                      </span>
-                      <span className="text-slate-600 dark:text-sky-100/80 text-end tabular-nums">
-                        {isAr ? activeActivity.schedule.ar : activeActivity.schedule.en}
-                      </span>
-                    </div>
+                          {locationText && (
+                            <div className="py-3.5 flex items-start justify-between gap-4">
+                              <span className="inline-flex items-center gap-2 font-bold text-[#08203a] dark:text-white shrink-0">
+                                <MapPin className="w-4 h-4 text-[#f97316] dark:text-[#fb923c]" />
+                                <span>{isAr ? 'المكان' : 'Location'}</span>
+                              </span>
+                              <span className="text-slate-600 dark:text-sky-100/80 text-end">
+                                {locationText}
+                              </span>
+                            </div>
+                          )}
 
-                    <div className="py-3.5 flex items-start justify-between gap-4">
-                      <span className="inline-flex items-center gap-2 font-bold text-[#08203a] dark:text-white shrink-0">
-                        <User className="w-4 h-4 text-[#f97316] dark:text-[#fb923c]" />
-                        <span>{isAr ? 'المشرف على النشاط' : 'Supervisor'}</span>
-                      </span>
-                      <span className="text-slate-600 dark:text-sky-100/80 text-end">
-                        {isAr ? activeActivity.supervisor.ar : activeActivity.supervisor.en}
-                      </span>
-                    </div>
+                          {dateRangeText && (
+                            <div className="py-3.5 flex items-start justify-between gap-4">
+                              <span className="inline-flex items-center gap-2 font-bold text-[#08203a] dark:text-white shrink-0">
+                                <Calendar className="w-4 h-4 text-[#f97316] dark:text-[#fb923c]" />
+                                <span>{isAr ? 'تاريخ النشاط' : 'Activity Dates'}</span>
+                              </span>
+                              <span className="text-slate-600 dark:text-sky-100/80 text-end font-mono tabular-nums" dir="ltr">
+                                {dateRangeText}
+                              </span>
+                            </div>
+                          )}
 
-                    <div className="py-3.5 space-y-1.5">
-                      <div className="inline-flex items-center gap-2 font-bold text-[#08203a] dark:text-white">
-                        <FileText className="w-4 h-4 text-[#f97316] dark:text-[#fb923c]" />
-                        <span>{isAr ? 'وصف النشاط' : 'Description'}</span>
-                      </div>
-                      <p className="text-xs sm:text-sm text-slate-600 dark:text-sky-100/80 leading-relaxed">
-                        {isAr ? activeActivity.description.ar : activeActivity.description.en}
-                      </p>
-                    </div>
+                          {scheduleText && (
+                            <div className="py-3.5 flex items-start justify-between gap-4">
+                              <span className="inline-flex items-center gap-2 font-bold text-[#08203a] dark:text-white shrink-0">
+                                <Clock className="w-4 h-4 text-[#f97316] dark:text-[#fb923c]" />
+                                <span>{isAr ? 'المواعيد' : 'Schedule'}</span>
+                              </span>
+                              <div className="text-end space-y-1">
+                                <span className="text-slate-600 dark:text-sky-100/80 tabular-nums block">
+                                  {scheduleText}
+                                </span>
+                                {activeActivity.isRecurring && (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#0284c7] dark:text-[#38bdf8]">
+                                    <Repeat className="w-3 h-3" />
+                                    <span>{isAr ? 'موعد دوري متكرر' : 'Recurring schedule'}</span>
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          )}
 
-                    {activeActivity.registrationDeadline && (
-                      <div className="py-3.5 flex items-start justify-between gap-4">
-                        <span className="inline-flex items-center gap-2 font-bold text-[#08203a] dark:text-white shrink-0">
-                          <Calendar className="w-4 h-4 text-[#38bdf8]" />
-                          <span>{isAr ? 'آخر أجل للتسجيل' : 'Registration Deadline'}</span>
-                        </span>
-                        <span className="text-slate-600 dark:text-sky-100/80 text-end font-mono tabular-nums">
-                          {activeActivity.registrationDeadline}
-                        </span>
-                      </div>
-                    )}
+                          {detailedScheduleText && (
+                            <div className="py-3.5 space-y-1.5">
+                              <div className="inline-flex items-center gap-2 font-bold text-[#08203a] dark:text-white">
+                                <Clock className="w-4 h-4 text-[#38bdf8]" />
+                                <span>{isAr ? 'الجدول التفصيلي' : 'Detailed Schedule'}</span>
+                              </div>
+                              <p className="text-xs sm:text-sm text-slate-600 dark:text-sky-100/80 leading-relaxed whitespace-pre-line">
+                                {detailedScheduleText}
+                              </p>
+                            </div>
+                          )}
 
-                    {activeActivity.conditions && (isAr ? activeActivity.conditions.ar : activeActivity.conditions.en) && (
-                      <div className="py-3.5 space-y-1.5">
-                        <div className="inline-flex items-center gap-2 font-bold text-[#08203a] dark:text-white">
-                          <ShieldCheck className="w-4 h-4 text-[#38bdf8]" />
-                          <span>{isAr ? 'شروط المشاركة' : 'Participation Conditions'}</span>
-                        </div>
-                        <p className="text-xs sm:text-sm text-slate-600 dark:text-sky-100/80 leading-relaxed whitespace-pre-line">
-                          {isAr ? activeActivity.conditions.ar : activeActivity.conditions.en}
-                        </p>
-                      </div>
-                    )}
+                          {supervisorText && (
+                            <div className="py-3.5 flex items-start justify-between gap-4">
+                              <span className="inline-flex items-center gap-2 font-bold text-[#08203a] dark:text-white shrink-0">
+                                <User className="w-4 h-4 text-[#f97316] dark:text-[#fb923c]" />
+                                <span>{isAr ? 'المشرف على النشاط' : 'Supervisor'}</span>
+                              </span>
+                              <span className="text-slate-600 dark:text-sky-100/80 text-end">
+                                {supervisorText}
+                              </span>
+                            </div>
+                          )}
 
-                    {activeActivity.detailedProgram && (isAr ? activeActivity.detailedProgram.ar : activeActivity.detailedProgram.en) && (
-                      <div className="py-3.5 space-y-1.5">
-                        <div className="inline-flex items-center gap-2 font-bold text-[#08203a] dark:text-white">
-                          <BookOpen className="w-4 h-4 text-[#fb923c]" />
-                          <span>{isAr ? 'البرنامج التفصيلي' : 'Detailed Program'}</span>
-                        </div>
-                        <p className="text-xs sm:text-sm text-slate-600 dark:text-sky-100/80 leading-relaxed whitespace-pre-line">
-                          {isAr ? activeActivity.detailedProgram.ar : activeActivity.detailedProgram.en}
-                        </p>
-                      </div>
-                    )}
+                          {descriptionText && (
+                            <div className="py-3.5 space-y-1.5">
+                              <div className="inline-flex items-center gap-2 font-bold text-[#08203a] dark:text-white">
+                                <FileText className="w-4 h-4 text-[#f97316] dark:text-[#fb923c]" />
+                                <span>{isAr ? 'وصف النشاط' : 'Description'}</span>
+                              </div>
+                              <p className="text-xs sm:text-sm text-slate-600 dark:text-sky-100/80 leading-relaxed whitespace-pre-line">
+                                {descriptionText}
+                              </p>
+                            </div>
+                          )}
+
+                          {activeActivity.registrationDeadline && (
+                            <div className="py-3.5 flex items-start justify-between gap-4">
+                              <span className="inline-flex items-center gap-2 font-bold text-[#08203a] dark:text-white shrink-0">
+                                <Calendar className="w-4 h-4 text-[#38bdf8]" />
+                                <span>{isAr ? 'آخر أجل للتسجيل' : 'Registration Deadline'}</span>
+                              </span>
+                              <span className="text-slate-600 dark:text-sky-100/80 text-end font-mono tabular-nums" dir="ltr">
+                                {activeActivity.registrationDeadline}
+                              </span>
+                            </div>
+                          )}
+
+                          {conditionsText && (
+                            <div className="py-3.5 space-y-1.5">
+                              <div className="inline-flex items-center gap-2 font-bold text-[#08203a] dark:text-white">
+                                <ShieldCheck className="w-4 h-4 text-[#38bdf8]" />
+                                <span>{isAr ? 'شروط المشاركة' : 'Participation Conditions'}</span>
+                              </div>
+                              <p className="text-xs sm:text-sm text-slate-600 dark:text-sky-100/80 leading-relaxed whitespace-pre-line">
+                                {conditionsText}
+                              </p>
+                            </div>
+                          )}
+
+                          {(detailedProgramText || programSections.length > 0) && (
+                            <div className="py-3.5 space-y-2">
+                              <div className="inline-flex items-center gap-2 font-bold text-[#08203a] dark:text-white">
+                                <BookOpen className="w-4 h-4 text-[#fb923c]" />
+                                <span>{isAr ? 'البرنامج التفصيلي' : 'Detailed Program'}</span>
+                              </div>
+                              {detailedProgramText && (
+                                <p className="text-xs sm:text-sm text-slate-600 dark:text-sky-100/80 leading-relaxed whitespace-pre-line">
+                                  {detailedProgramText}
+                                </p>
+                              )}
+                              {programSections.length > 0 && (
+                                <div className="space-y-1.5 pt-1">
+                                  {programSections.map((sec, idx) => (
+                                    <div
+                                      key={sec.id || idx}
+                                      className="rounded-xl bg-white/50 dark:bg-[#021327]/50 border border-sky-900/10 dark:border-sky-300/15 px-3 py-2 text-xs space-y-0.5"
+                                    >
+                                      <div className="flex items-center justify-between gap-2 font-bold text-[#08203a] dark:text-white">
+                                        <span>{sec.title}</span>
+                                        {sec.timing && (
+                                          <span className="text-[11px] font-mono text-[#f97316] dark:text-[#fb923c] shrink-0">
+                                            {sec.timing}
+                                          </span>
+                                        )}
+                                      </div>
+                                      {sec.details && (
+                                        <p className="text-slate-600 dark:text-sky-100/75 leading-relaxed">
+                                          {sec.details}
+                                        </p>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {additionalText && (
+                            <div className="py-3.5 space-y-1.5">
+                              <div className="inline-flex items-center gap-2 font-bold text-[#08203a] dark:text-white">
+                                <ListChecks className="w-4 h-4 text-[#38bdf8]" />
+                                <span>{isAr ? 'تفاصيل وإرشادات إضافية' : 'Additional Details'}</span>
+                              </div>
+                              <p className="text-xs sm:text-sm text-slate-600 dark:text-sky-100/80 leading-relaxed whitespace-pre-line">
+                                {additionalText}
+                              </p>
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -990,26 +1118,71 @@ export const ActivitiesPage: React.FC<ActivitiesPageProps> = ({
   // VIEW 2: ACTIVITY DETAIL PAGE
   // ============================================================================
   if (viewMode === 'detail' && activeActivity) {
-    const gallery =
-      activeActivity.gallery && activeActivity.gallery.length >= 3
-        ? activeActivity.gallery
-        : [activeActivity.image, IMAGES.workshopSeminar, IMAGES.outdoorTeam];
-    const mainPhoto = gallery[activeGalleryIdx] || activeActivity.image;
-    const sidePhotos = gallery
-      .map((src, idx) => ({ src, idx }))
-      .filter((item) => item.idx !== activeGalleryIdx)
-      .slice(0, 2);
+    const rawGallery = [
+      ...(activeActivity.image ? [activeActivity.image] : []),
+      ...(Array.isArray(activeActivity.gallery) ? activeActivity.gallery : []),
+    ].filter((src, idx, arr) => Boolean(src) && arr.indexOf(src) === idx);
+    const hasMosaic = rawGallery.length >= 2;
+    const safeGalleryIdx = activeGalleryIdx < rawGallery.length ? activeGalleryIdx : 0;
+    const mainPhoto = rawGallery[safeGalleryIdx] || activeActivity.image || '';
+    const sidePhotos = hasMosaic
+      ? rawGallery
+          .map((src, idx) => ({ src, idx }))
+          .filter((item) => item.idx !== safeGalleryIdx)
+          .slice(0, 2)
+      : [];
+
+    const computedAge =
+      formatAgeRangeBilingual(activeActivity.minAge, activeActivity.maxAge) ||
+      activeActivity.ageGroup;
+    const ageDisplay = computedAge ? (isAr ? computedAge.ar : computedAge.en).trim() : '';
+    const descriptionDisplay = (
+      isAr ? activeActivity.description?.ar : activeActivity.description?.en
+    )?.trim();
+    const locationDisplay = (
+      isAr ? activeActivity.location?.ar : activeActivity.location?.en
+    )?.trim();
+    const dateRangeDisplay =
+      activeActivity.startDate && activeActivity.endDate
+        ? `${formatSlashDate(activeActivity.startDate)} - ${formatSlashDate(activeActivity.endDate)}`
+        : activeActivity.startDate
+          ? formatSlashDate(activeActivity.startDate)
+          : activeActivity.dateRange?.trim() || '';
+    const scheduleDisplay = (
+      isAr ? activeActivity.schedule?.ar : activeActivity.schedule?.en
+    )?.trim();
+    const detailedScheduleDisplay = activeActivity.detailedSchedule
+      ? (isAr ? activeActivity.detailedSchedule.ar : activeActivity.detailedSchedule.en).trim()
+      : '';
+    const supervisorDisplay = (
+      isAr ? activeActivity.supervisor?.ar : activeActivity.supervisor?.en
+    )?.trim();
+    const conditionsDisplay = activeActivity.conditions
+      ? (isAr ? activeActivity.conditions.ar : activeActivity.conditions.en).trim()
+      : '';
+    const detailedProgramDisplay = activeActivity.detailedProgram
+      ? (isAr ? activeActivity.detailedProgram.ar : activeActivity.detailedProgram.en).trim()
+      : '';
+    const programSections = activeActivity.programSections || [];
+    const additionalDetailsDisplay = activeActivity.additionalDetails
+      ? (isAr ? activeActivity.additionalDetails.ar : activeActivity.additionalDetails.en).trim()
+      : '';
+    const isArchived = activeActivity.publicationStatus === 'archived';
+    const isFull = activeActivity.participantsCount >= activeActivity.capacity;
+    const isClosed = activeActivity.status === 'closed' || isArchived;
 
     return (
       <div className="pb-12">
         <ScrollProgressRibbon />
         {/* Subpage Hero Banner */}
         <section className="relative h-64 sm:h-72 pt-16 flex items-center overflow-hidden bg-[#03172e] border-b border-sky-400/25">
-          <SafeImage
-            src={activeActivity.image || IMAGES.heroSunset}
-            alt={isAr ? activeActivity.title.ar : activeActivity.title.en}
-            className="absolute inset-0 w-full h-full object-cover opacity-80"
-          />
+          {activeActivity.image && (
+            <SafeImage
+              src={activeActivity.image}
+              alt={isAr ? activeActivity.title.ar : activeActivity.title.en}
+              className="absolute inset-0 w-full h-full object-contain bg-[#03172e] opacity-40"
+            />
+          )}
           <div
             className={`absolute inset-0 ${
               isAr
@@ -1065,9 +1238,7 @@ export const ActivitiesPage: React.FC<ActivitiesPageProps> = ({
                     ? isAr
                       ? activeActivity.tagline.ar
                       : activeActivity.tagline.en
-                    : isAr
-                      ? activeActivity.location.ar
-                      : activeActivity.location.en}
+                    : locationDisplay || ''}
                 </p>
               </div>
             </div>
@@ -1077,104 +1248,184 @@ export const ActivitiesPage: React.FC<ActivitiesPageProps> = ({
 
         {/* Detail Content */}
         <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-8 mt-6 space-y-6">
-          {/* Gallery Mosaic */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-            <div className="lg:col-span-8 relative h-64 sm:h-[340px] rounded-2xl overflow-hidden border border-sky-900/15 dark:border-sky-300/25 bg-[#03172e] shadow-[0_14px_38px_rgba(2,18,38,0.42)]">
-              <AnimatePresence mode="wait">
-                <motion.div
-                  key={mainPhoto}
-                  initial={{ opacity: 0.25, scale: 1.02 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0.2 }}
-                  transition={{ duration: 0.3, ease: ERTH_EASE }}
-                  className="w-full h-full"
-                >
-                  <SafeImage
-                    src={mainPhoto}
-                    alt={isAr ? activeActivity.title.ar : activeActivity.title.en}
-                    className="w-full h-full object-cover"
-                  />
-                </motion.div>
-              </AnimatePresence>
-            </div>
+          {/* Gallery / Cover Image */}
+          {rawGallery.length > 0 && mainPhoto && (
+            <div className={`grid grid-cols-1 ${hasMosaic ? 'lg:grid-cols-12' : ''} gap-4 items-stretch`}>
+              <div
+                className={`${
+                  hasMosaic ? 'lg:col-span-8' : ''
+                } relative h-72 sm:h-[400px] rounded-2xl overflow-hidden border border-sky-900/15 dark:border-sky-300/25 bg-[#03172e] p-2 sm:p-3 flex items-center justify-center shadow-[0_14px_38px_rgba(2,18,38,0.42)]`}
+              >
+                <AnimatePresence mode="wait">
+                  <motion.div
+                    key={mainPhoto}
+                    initial={{ opacity: 0.25 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0.2 }}
+                    transition={{ duration: 0.3, ease: ERTH_EASE }}
+                    className="w-full h-full flex items-center justify-center"
+                  >
+                    <SafeImage
+                      src={mainPhoto}
+                      alt={isAr ? activeActivity.title.ar : activeActivity.title.en}
+                      className="max-w-full max-h-full w-auto h-auto object-contain rounded-xl"
+                    />
+                  </motion.div>
+                </AnimatePresence>
+              </div>
 
-            <div className="lg:col-span-4 grid grid-cols-2 lg:grid-cols-1 gap-4">
-              {sidePhotos.map((item) => (
-                <motion.button
-                  key={item.idx}
-                  type="button"
-                  whileTap={tactileTap}
-                  onClick={() => setActiveGalleryIdx(item.idx)}
-                  className="relative h-32 lg:h-[162px] rounded-2xl overflow-hidden border border-sky-900/15 dark:border-sky-300/25 hover:border-[#f97316] dark:hover:border-[#fb923c] transition-all cursor-pointer group bg-[#03172e]"
+              {hasMosaic && sidePhotos.length > 0 && (
+                <div
+                  className={`lg:col-span-4 grid ${
+                    sidePhotos.length >= 2 ? 'grid-cols-2 lg:grid-cols-1' : 'grid-cols-1'
+                  } gap-4`}
                 >
-                  <SafeImage
-                    src={item.src}
-                    alt={`${isAr ? activeActivity.title.ar : activeActivity.title.en} ${item.idx + 1}`}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  />
-                </motion.button>
-              ))}
+                  {sidePhotos.map((item) => (
+                    <motion.button
+                      key={item.idx}
+                      type="button"
+                      whileTap={tactileTap}
+                      onClick={() => setActiveGalleryIdx(item.idx)}
+                      className={`relative ${
+                        sidePhotos.length >= 2 ? 'h-36 lg:h-[192px]' : 'h-56 lg:h-[400px]'
+                      } rounded-2xl overflow-hidden border border-sky-900/15 dark:border-sky-300/25 hover:border-[#f97316] dark:hover:border-[#fb923c] transition-colors cursor-pointer group bg-[#03172e] p-2 flex items-center justify-center`}
+                    >
+                      <SafeImage
+                        src={item.src}
+                        alt={`${isAr ? activeActivity.title.ar : activeActivity.title.en} ${item.idx + 1}`}
+                        className="max-w-full max-h-full w-auto h-auto object-contain rounded-lg group-hover:opacity-90 transition-opacity duration-200"
+                      />
+                    </motion.button>
+                  ))}
+                </div>
+              )}
             </div>
-          </div>
+          )}
 
           {/* Info Breakdown Card */}
           <div className="rounded-3xl erth-glass p-6 sm:p-8">
             <div className="divide-y divide-sky-900/10 dark:divide-sky-300/18 text-sm sm:text-base">
-              <div className="py-4 first:pt-0 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-6 items-start">
-                <div className="sm:col-span-3 flex items-center gap-2.5 font-bold text-[#08203a] dark:text-white">
-                  <FileText className="w-5 h-5 text-[#f97316] dark:text-[#fb923c] shrink-0" />
-                  <span>{isAr ? 'وصف النشاط' : 'Activity Description'}</span>
+              {descriptionDisplay && (
+                <div className="py-4 first:pt-0 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-6 items-start">
+                  <div className="sm:col-span-3 flex items-center gap-2.5 font-bold text-[#08203a] dark:text-white">
+                    <FileText className="w-5 h-5 text-[#f97316] dark:text-[#fb923c] shrink-0" />
+                    <span>{isAr ? 'وصف النشاط' : 'Activity Description'}</span>
+                  </div>
+                  <div className="sm:col-span-9 text-slate-600 dark:text-sky-50/85 leading-relaxed whitespace-pre-line">
+                    {descriptionDisplay}
+                  </div>
                 </div>
-                <div className="sm:col-span-9 text-slate-600 dark:text-sky-50/85 leading-relaxed">
-                  {isAr ? activeActivity.description.ar : activeActivity.description.en}
-                </div>
-              </div>
+              )}
 
-              <div className="py-4 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-6 items-center">
-                <div className="sm:col-span-3 flex items-center gap-2.5 font-bold text-[#08203a] dark:text-white">
-                  <Users className="w-5 h-5 text-[#f97316] dark:text-[#fb923c] shrink-0" />
-                  <span>{isAr ? 'الفئة العمرية' : 'Age Group'}</span>
+              {(activeActivityCategoryMeta || CATEGORY_TITLES[activeActivity.category]) && (
+                <div className="py-4 first:pt-0 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-6 items-center">
+                  <div className="sm:col-span-3 flex items-center gap-2.5 font-bold text-[#08203a] dark:text-white">
+                    {React.createElement(CATEGORY_ICONS[activeActivity.category] || BookOpen, {
+                      className: 'w-5 h-5 text-[#f97316] dark:text-[#fb923c] shrink-0',
+                    })}
+                    <span>{isAr ? 'مجال النشاط' : 'Category'}</span>
+                  </div>
+                  <div className="sm:col-span-9 text-slate-600 dark:text-sky-50/85 font-semibold">
+                    {activeActivityCategoryMeta
+                      ? isAr
+                        ? activeActivityCategoryMeta.name.ar
+                        : activeActivityCategoryMeta.name.en
+                      : isAr
+                        ? CATEGORY_TITLES[activeActivity.category].ar
+                        : CATEGORY_TITLES[activeActivity.category].en}
+                  </div>
                 </div>
-                <div className="sm:col-span-9 text-slate-600 dark:text-sky-50/85 tabular-nums">
-                  {activeActivity.ageGroup
-                    ? isAr
-                      ? activeActivity.ageGroup.ar
-                      : activeActivity.ageGroup.en
-                    : isAr
-                      ? '12 - 18 سنة'
-                      : '12 - 18 Years'}
-                </div>
-              </div>
+              )}
 
-              <div className="py-4 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-6 items-center">
-                <div className="sm:col-span-3 flex items-center gap-2.5 font-bold text-[#08203a] dark:text-white">
-                  <MapPin className="w-5 h-5 text-[#f97316] dark:text-[#fb923c] shrink-0" />
-                  <span>{isAr ? 'المكان' : 'Location'}</span>
+              {ageDisplay && (
+                <div className="py-4 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-6 items-center">
+                  <div className="sm:col-span-3 flex items-center gap-2.5 font-bold text-[#08203a] dark:text-white">
+                    <Users className="w-5 h-5 text-[#f97316] dark:text-[#fb923c] shrink-0" />
+                    <span>{isAr ? 'الفئة العمرية' : 'Age Group'}</span>
+                  </div>
+                  <div className="sm:col-span-9 text-slate-600 dark:text-sky-50/85 tabular-nums">
+                    {ageDisplay}
+                  </div>
                 </div>
-                <div className="sm:col-span-9 text-slate-600 dark:text-sky-50/85">
-                  {isAr ? activeActivity.location.ar : activeActivity.location.en}
-                </div>
-              </div>
+              )}
 
-              <div className="py-4 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-6 items-center">
-                <div className="sm:col-span-3 flex items-center gap-2.5 font-bold text-[#08203a] dark:text-white">
-                  <Calendar className="w-5 h-5 text-[#f97316] dark:text-[#fb923c] shrink-0" />
-                  <span>{isAr ? 'المواعيد' : 'Schedule'}</span>
+              {locationDisplay && (
+                <div className="py-4 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-6 items-center">
+                  <div className="sm:col-span-3 flex items-center gap-2.5 font-bold text-[#08203a] dark:text-white">
+                    <MapPin className="w-5 h-5 text-[#f97316] dark:text-[#fb923c] shrink-0" />
+                    <span>{isAr ? 'المكان' : 'Location'}</span>
+                  </div>
+                  <div className="sm:col-span-9 text-slate-600 dark:text-sky-50/85">
+                    {locationDisplay}
+                  </div>
                 </div>
-                <div className="sm:col-span-9 text-slate-600 dark:text-sky-50/85 tabular-nums">
-                  {isAr ? activeActivity.schedule.ar : activeActivity.schedule.en}
-                </div>
-              </div>
+              )}
 
-              <div className="py-4 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-6 items-center">
-                <div className="sm:col-span-3 flex items-center gap-2.5 font-bold text-[#08203a] dark:text-white">
-                  <User className="w-5 h-5 text-[#f97316] dark:text-[#fb923c] shrink-0" />
-                  <span>{isAr ? 'المشرف' : 'Supervisor'}</span>
+              {dateRangeDisplay && (
+                <div className="py-4 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-6 items-center">
+                  <div className="sm:col-span-3 flex items-center gap-2.5 font-bold text-[#08203a] dark:text-white">
+                    <Calendar className="w-5 h-5 text-[#f97316] dark:text-[#fb923c] shrink-0" />
+                    <span>{isAr ? 'تاريخ النشاط' : 'Activity Dates'}</span>
+                  </div>
+                  <div className="sm:col-span-9 text-slate-600 dark:text-sky-50/85 font-mono tabular-nums" dir="ltr">
+                    {dateRangeDisplay}
+                  </div>
                 </div>
-                <div className="sm:col-span-9 text-slate-600 dark:text-sky-50/85">
-                  {isAr ? activeActivity.supervisor.ar : activeActivity.supervisor.en}
+              )}
+
+              {scheduleDisplay && (
+                <div className="py-4 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-6 items-center">
+                  <div className="sm:col-span-3 flex items-center gap-2.5 font-bold text-[#08203a] dark:text-white">
+                    <Clock className="w-5 h-5 text-[#f97316] dark:text-[#fb923c] shrink-0" />
+                    <span>{isAr ? 'المواعيد' : 'Schedule'}</span>
+                  </div>
+                  <div className="sm:col-span-9 flex flex-wrap items-center gap-2.5 text-slate-600 dark:text-sky-50/85 tabular-nums">
+                    <span>{scheduleDisplay}</span>
+                    {activeActivity.isRecurring && (
+                      <span className="inline-flex items-center gap-1 text-xs font-bold text-[#0284c7] dark:text-[#38bdf8] border border-sky-400/35 bg-sky-500/10 rounded-md px-2 py-0.5">
+                        <Repeat className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'جدول متكرر' : 'Recurring'}</span>
+                      </span>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
+
+              {detailedScheduleDisplay && (
+                <div className="py-4 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-6 items-start">
+                  <div className="sm:col-span-3 flex items-center gap-2.5 font-bold text-[#08203a] dark:text-white">
+                    <Clock className="w-5 h-5 text-[#0284c7] dark:text-[#38bdf8] shrink-0" />
+                    <span>{isAr ? 'الجدول التفصيلي للجلسات' : 'Detailed Session Schedule'}</span>
+                  </div>
+                  <div className="sm:col-span-9 text-slate-600 dark:text-sky-50/85 leading-relaxed whitespace-pre-line">
+                    {detailedScheduleDisplay}
+                  </div>
+                </div>
+              )}
+
+              {supervisorDisplay && (
+                <div className="py-4 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-6 items-center">
+                  <div className="sm:col-span-3 flex items-center gap-2.5 font-bold text-[#08203a] dark:text-white">
+                    <User className="w-5 h-5 text-[#f97316] dark:text-[#fb923c] shrink-0" />
+                    <span>{isAr ? 'المشرف' : 'Supervisor'}</span>
+                  </div>
+                  <div className="sm:col-span-9 text-slate-600 dark:text-sky-50/85">
+                    {supervisorDisplay}
+                  </div>
+                </div>
+              )}
+
+              {activeActivity.registrationDeadline && (
+                <div className="py-4 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-6 items-center">
+                  <div className="sm:col-span-3 flex items-center gap-2.5 font-bold text-[#08203a] dark:text-white">
+                    <Calendar className="w-5 h-5 text-[#0284c7] dark:text-[#38bdf8] shrink-0" />
+                    <span>{isAr ? 'آخر أجل للتسجيل' : 'Registration Deadline'}</span>
+                  </div>
+                  <div className="sm:col-span-9 text-slate-600 dark:text-sky-50/85 font-mono tabular-nums" dir="ltr">
+                    {activeActivity.registrationDeadline}
+                  </div>
+                </div>
+              )}
 
               <div className="py-4 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-6 items-center">
                 <div className="sm:col-span-3 flex items-center gap-2.5 font-bold text-[#08203a] dark:text-white">
@@ -1205,11 +1456,76 @@ export const ActivitiesPage: React.FC<ActivitiesPageProps> = ({
                   />
                 </div>
               </div>
+
+              {conditionsDisplay && (
+                <div className="py-4 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-6 items-start">
+                  <div className="sm:col-span-3 flex items-center gap-2.5 font-bold text-[#08203a] dark:text-white">
+                    <ShieldCheck className="w-5 h-5 text-[#0284c7] dark:text-[#38bdf8] shrink-0" />
+                    <span>{isAr ? 'شروط المشاركة' : 'Participation Conditions'}</span>
+                  </div>
+                  <div className="sm:col-span-9 text-slate-600 dark:text-sky-50/85 leading-relaxed whitespace-pre-line">
+                    {conditionsDisplay}
+                  </div>
+                </div>
+              )}
+
+              {(detailedProgramDisplay || programSections.length > 0) && (
+                <div className="py-4 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-6 items-start">
+                  <div className="sm:col-span-3 flex items-center gap-2.5 font-bold text-[#08203a] dark:text-white">
+                    <BookOpen className="w-5 h-5 text-[#f97316] dark:text-[#fb923c] shrink-0" />
+                    <span>{isAr ? 'البرنامج التفصيلي' : 'Detailed Program'}</span>
+                  </div>
+                  <div className="sm:col-span-9 space-y-3">
+                    {detailedProgramDisplay && (
+                      <p className="text-slate-600 dark:text-sky-50/85 leading-relaxed whitespace-pre-line">
+                        {detailedProgramDisplay}
+                      </p>
+                    )}
+                    {programSections.length > 0 && (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {programSections.map((sec, idx) => (
+                          <div
+                            key={sec.id || idx}
+                            className="rounded-xl erth-glass-subtle p-3.5 space-y-1 border border-sky-900/10 dark:border-sky-300/18"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="font-bold text-sm text-[#08203a] dark:text-white">
+                                {idx + 1}. {sec.title}
+                              </span>
+                              {sec.timing && (
+                                <span className="text-[11px] font-mono font-semibold text-[#f97316] dark:text-[#fb923c] shrink-0">
+                                  {sec.timing}
+                                </span>
+                              )}
+                            </div>
+                            {sec.details && (
+                              <p className="text-xs sm:text-sm text-slate-600 dark:text-sky-100/80 leading-relaxed whitespace-pre-line">
+                                {sec.details}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {additionalDetailsDisplay && (
+                <div className="py-4 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-6 items-start">
+                  <div className="sm:col-span-3 flex items-center gap-2.5 font-bold text-[#08203a] dark:text-white">
+                    <ListChecks className="w-5 h-5 text-[#0284c7] dark:text-[#38bdf8] shrink-0" />
+                    <span>{isAr ? 'تفاصيل وإرشادات إضافية' : 'Additional Details'}</span>
+                  </div>
+                  <div className="sm:col-span-9 text-slate-600 dark:text-sky-50/85 leading-relaxed whitespace-pre-line">
+                    {additionalDetailsDisplay}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="mt-6 pt-4 border-t border-sky-900/10 dark:border-sky-300/18 flex flex-wrap items-center justify-center gap-4">
-              {activeActivity.participantsCount >= activeActivity.capacity ||
-              activeActivity.status === 'closed' ? (
+              {isFull || isClosed ? (
                 <button
                   type="button"
                   disabled
@@ -1217,13 +1533,17 @@ export const ActivitiesPage: React.FC<ActivitiesPageProps> = ({
                 >
                   <Users className="w-4 h-4" />
                   <span>
-                    {activeActivity.status === 'closed'
+                    {isArchived
                       ? isAr
-                        ? 'التسجيل مغلق'
-                        : 'Registration Closed'
-                      : isAr
-                        ? 'اكتملت المقاعد المتاحة'
-                        : 'Activity Full'}
+                        ? 'النشاط مؤرشف'
+                        : 'Activity Archived'
+                      : isClosed
+                        ? isAr
+                          ? 'التسجيل مغلق'
+                          : 'Registration Closed'
+                        : isAr
+                          ? 'اكتملت المقاعد المتاحة'
+                          : 'Activity Full'}
                   </span>
                 </button>
               ) : (
