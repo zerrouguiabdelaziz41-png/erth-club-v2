@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const EXPECTED_PROJECT_REF = 'tsuqevlgkbvheenauplv';
+const EXPECTED_PROJECT_REF = 'kjyxpmqevrrrvbmufqfn';
 const EXPECTED_HOST = `${EXPECTED_PROJECT_REF}.supabase.co`;
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
