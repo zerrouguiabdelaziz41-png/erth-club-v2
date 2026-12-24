@@ -11,7 +11,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
  * - Does NOT alter or persist auth sessions in this phase.
  */
 
-export const EXPECTED_SUPABASE_PROJECT_REF = 'tsuqevlgkbvheenauplv';
+export const EXPECTED_SUPABASE_PROJECT_REF = 'kjyxpmqevrrrvbmufqfn';
 const EXPECTED_SUPABASE_HOST = `${EXPECTED_SUPABASE_PROJECT_REF}.supabase.co`;
 
 export type SupabaseConfigSource = 'vite_env' | 'runtime_api' | 'none';
