@@ -279,6 +279,13 @@ export async function fetchProfileById(userId: string): Promise<AuthUser | null>
   return mapProfileRowToAuthUser(data as ProfileRow);
 }
 
+export function isApprovedActiveClubMemberProfile(row: {
+  membership_status: MembershipApplicationStatus | null;
+  auth_status: AuthAccountStatus | null;
+}): boolean {
+  return row.membership_status === 'approved' && row.auth_status === 'active';
+}
+
 export async function fetchClubMembersFromSupabase(
   role: RbacRole | null
 ): Promise<{ ok: boolean; members: ClubMemberRecord[]; error?: string }> {
@@ -296,6 +303,8 @@ export async function fetchClubMembersFromSupabase(
     .select(
       'id, email, full_name, phone, avatar_url, role, membership_status, auth_status, membership_number, created_at'
     )
+    .eq('membership_status', 'approved')
+    .eq('auth_status', 'active')
     .order('created_at', { ascending: false });
 
   if (error || !data) {
@@ -317,7 +326,7 @@ export async function fetchClubMembersFromSupabase(
     auth_status: AuthAccountStatus | null;
     membership_number: string | null;
     created_at: string | null;
-  }>).map((row) => {
+  }>).filter(isApprovedActiveClubMemberProfile).map((row) => {
     const name = row.full_name?.trim() || row.email?.split('@')[0] || 'ERTH member';
     return {
       id: row.id,
