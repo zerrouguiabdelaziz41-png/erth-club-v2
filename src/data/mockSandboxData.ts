@@ -40,8 +40,8 @@ export const SANDBOX_PERSONAS: SandboxPersona[] = [
     labelEn: '[TEST] Approved Member',
     badgeAr: 'عضو',
     badgeEn: 'Member',
-    descriptionAr: 'يصل إلى لوحة العضو والأنشطة والشهادات فقط.',
-    descriptionEn: 'Accesses Member Dashboard, activities, and certificates only.',
+    descriptionAr: 'يصل إلى لوحة العضو والأنشطة فقط.',
+    descriptionEn: 'Accesses Member Dashboard and activities only.',
     user: {
       id: 'mock-user-member-1',
       email: 'member.sandbox@erth-test.local',

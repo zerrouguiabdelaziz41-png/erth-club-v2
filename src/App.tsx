@@ -27,12 +27,10 @@ import {
   AuthAttemptResult,
   AuthUser,
   BilingualText,
-  CertificateSnapshot,
   ClubActivity,
   ClubMemberRecord,
   ClubNotification,
   ContactSubmission,
-  CustomCertificateRecord,
   DataSourceMode,
   EnrollmentRequest,
   Language,
@@ -82,12 +80,13 @@ import {
 } from './services/supabaseAuth';
 import {
   EligibleOrganizerOption,
+  archiveActivityInSupabase,
   assignActivityOrganizerInSupabase,
   createActivityInSupabase,
-  deleteActivityInSupabase,
   fetchActivitiesFromSupabase,
   fetchEligibleOrganizersFromSupabase,
   isValidUuid,
+  reviewActivityPublicationInSupabase,
   updateActivityInSupabase,
   updateActivityStatusInSupabase,
 } from './services/activitySupabase';
@@ -103,8 +102,6 @@ import {
 import {
   discardSiteInterfaceDraft,
   getMemberEnrolledActivityIds,
-  issueOrganizerCertificateSnapshot,
-  issueParticipationCertificateSnapshot,
   normalizeSiteContentConfig,
   publishSiteInterfaceConfig,
   restoreSiteInterfaceRevision,
@@ -113,7 +110,6 @@ import {
   submitActivityEnrollment,
   updateScopedProfileRecords,
 } from './services/clubDomain';
-import { DEFAULT_CLUB_DIRECTOR_NAME } from './components/CertificateModal';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import {
@@ -239,15 +235,6 @@ export default function App() {
   );
   const [sandboxParticipantMessages, setSandboxParticipantMessages] = useState<ParticipantMessage[]>([]);
   const [sandboxActivityReports, setSandboxActivityReports] = useState<ActivityReport[]>([]);
-  const [sandboxCertificateApprovals, setSandboxCertificateApprovals] = useState<
-    Record<string, boolean>
-  >({});
-  const [sandboxCustomCertificates, setSandboxCustomCertificates] = useState<
-    CustomCertificateRecord[]
-  >([]);
-  const [sandboxCertificateSnapshots, setSandboxCertificateSnapshots] = useState<
-    Record<string, CertificateSnapshot>
-  >({});
   const [sandboxEnrolledByUser, setSandboxEnrolledByUser] = useState<Record<string, string[]>>({});
   const [sandboxSiteContent, setSandboxSiteContent] = useState<SiteContentConfig>(() =>
     normalizeSiteContentConfig(DEFAULT_SITE_CONTENT)
@@ -339,8 +326,8 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
     category: 'admin_message',
     title: { ar: 'رسالة ترحيبية من إدارة نادي إرث', en: 'Welcome Message from Club Administration' },
     message: {
-      ar: 'أهلاً بك في المنصة التفاعلية لنادي إرث. يمكنك متابعة طلبات التسجيل وشهادات المشاركة من لوحة حسابك.',
-      en: 'Welcome to the Erth Club interactive portal. Track your registrations and certificates directly from your dashboard.',
+      ar: 'أهلاً بك في المنصة التفاعلية لنادي إرث. يمكنك متابعة طلبات التسجيل والأنشطة من لوحة حسابك.',
+      en: 'Welcome to the Erth Club interactive portal. Track your registrations and activities directly from your dashboard.',
     },
     date: '2026/12/18',
     read: true,
@@ -380,8 +367,8 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
     category: 'admin_message',
     title: { ar: 'توجيهات إدارة النادي لمنظمي الأنشطة', en: 'Club Administration Guidelines for Organizers' },
     message: {
-      ar: 'يرجى تأكيد حضور المشاركين يوم النشاط وتصدير القوائم المعتمدة لإصدار شهادات المشاركة الرقمية تلقائياً.',
-      en: 'Please confirm day-of participant attendance so digital participation certificates are verified automatically.',
+      ar: 'يرجى تأكيد حضور المشاركين يوم النشاط وتحديث قوائم الحضور بانتظام.',
+      en: 'Please confirm day-of participant attendance and keep attendance lists up to date.',
     },
     date: '2026/12/18',
     read: true,
@@ -402,15 +389,6 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
   const [activityReports, setActivityReports] = useState<ActivityReport[]>(() =>
     loadStored<ActivityReport[]>('erth_activity_reports_v1', [])
   );
-  const [certificateApprovals, setCertificateApprovals] = useState<Record<string, boolean>>(() =>
-    loadStored<Record<string, boolean>>('erth_cert_approvals_v1', {})
-  );
-  const [customCertificates, setCustomCertificates] = useState<CustomCertificateRecord[]>(() =>
-    loadStored<CustomCertificateRecord[]>('erth_custom_certs_v1', [])
-  );
-  const [certificateSnapshots, setCertificateSnapshots] = useState<
-    Record<string, CertificateSnapshot>
-  >(() => loadStored<Record<string, CertificateSnapshot>>('erth_cert_snapshots_v1', {}));
   const [siteContent, setSiteContent] = useState<SiteContentConfig>(() =>
     normalizeSiteContentConfig(
       loadStored<SiteContentConfig>('erth_site_content_v1', DEFAULT_SITE_CONTENT)
@@ -591,9 +569,6 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
         JSON.stringify(participantMessages)
       );
       window.localStorage.setItem('erth_activity_reports_v1', JSON.stringify(activityReports));
-      window.localStorage.setItem('erth_cert_approvals_v1', JSON.stringify(certificateApprovals));
-      window.localStorage.setItem('erth_custom_certs_v1', JSON.stringify(customCertificates));
-      window.localStorage.setItem('erth_cert_snapshots_v1', JSON.stringify(certificateSnapshots));
       window.localStorage.setItem('erth_site_content_v1', JSON.stringify(siteContent));
       window.localStorage.setItem('erth_site_content_draft_v1', JSON.stringify(siteContentDraft));
       window.localStorage.setItem(
@@ -616,9 +591,6 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
     notifications,
     participantMessages,
     activityReports,
-    certificateApprovals,
-    customCertificates,
-    certificateSnapshots,
     siteContent,
     siteContentDraft,
     siteContentHistory,
@@ -627,7 +599,18 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
 
   // Active mode selectors — strictly isolate sandbox collections from real state
   const isSandboxMode = dataMode === 'dev_mock_sandbox';
-  const activeActivities = isSandboxMode ? sandboxActivities : activities;
+  const refreshActivitiesFromSupabase = async () => {
+    if (isSandboxMode) return { ok: true, activities: sandboxActivities };
+    const result = await fetchActivitiesFromSupabase();
+    if (result.ok) {
+      setActivities(result.activities);
+      setActivitiesSource('supabase');
+    }
+    return result;
+  };
+  const activeActivities = (isSandboxMode ? sandboxActivities : activities).filter(
+    (a) => !a.archivedAt
+  );
   const setActiveActivities = isSandboxMode ? setSandboxActivities : setActivities;
   const activeNews = isSandboxMode ? sandboxNews : news;
   const setActiveNews = isSandboxMode ? setSandboxNews : setNews;
@@ -645,24 +628,6 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
     : setParticipantMessages;
   const activeActivityReports = isSandboxMode ? sandboxActivityReports : activityReports;
   const setActiveActivityReports = isSandboxMode ? setSandboxActivityReports : setActivityReports;
-  const activeCertificateApprovals = isSandboxMode
-    ? sandboxCertificateApprovals
-    : certificateApprovals;
-  const setActiveCertificateApprovals = isSandboxMode
-    ? setSandboxCertificateApprovals
-    : setCertificateApprovals;
-  const activeCustomCertificates = isSandboxMode
-    ? sandboxCustomCertificates
-    : customCertificates;
-  const setActiveCustomCertificates = isSandboxMode
-    ? setSandboxCustomCertificates
-    : setCustomCertificates;
-  const activeCertificateSnapshots = isSandboxMode
-    ? sandboxCertificateSnapshots
-    : certificateSnapshots;
-  const setActiveCertificateSnapshots = isSandboxMode
-    ? setSandboxCertificateSnapshots
-    : setCertificateSnapshots;
   const activeEnrolledByUser = isSandboxMode ? sandboxEnrolledByUser : enrolledByUser;
   const setActiveEnrolledByUser = isSandboxMode ? setSandboxEnrolledByUser : setEnrolledByUser;
   const activeSiteContent = isSandboxMode ? sandboxSiteContent : siteContent;
@@ -763,15 +728,6 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
     if (!clean) return '';
     const matched = usersList.find((u) => u.email.toLowerCase() === clean);
     return matched?.id || clean;
-  };
-
-  const lockCertificateSnapshot = (
-    snapshotId: string,
-    snapshot: CertificateSnapshot
-  ) => {
-    setActiveCertificateSnapshots((prev) =>
-      prev[snapshotId] ? prev : { ...prev, [snapshotId]: snapshot }
-    );
   };
 
   const pushNotification = (
@@ -938,7 +894,7 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
     const resolvedSupervisorName = { ar: creatorName, en: creatorName };
     const resolvedOrganizerId = isValidUuid(actingActor?.id) ? actingActor!.id : null;
 
-    let created: ClubActivity;
+    let createdId: string;
     if (!isSandboxMode) {
       const dbResult = await createActivityInSupabase(
         {
@@ -950,17 +906,17 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
         },
         actingActor
       );
-      if (!dbResult.ok || !dbResult.activity) {
+      if (!dbResult.ok || !dbResult.activityId) {
         return {
           ok: false,
           errorAr: dbResult.errorAr,
           errorEn: dbResult.errorEn,
         };
       }
-      created = dbResult.activity;
-      setActivitiesSource('supabase');
+      createdId = dbResult.activityId;
+      await refreshActivitiesFromSupabase();
     } else {
-      created = {
+      const created: ClubActivity = {
         ...draft,
         organizerId: resolvedOrganizerId,
         supervisor: resolvedSupervisorName,
@@ -969,51 +925,39 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
         id: generateSecureId('act'),
         participantsCount: 0,
       };
+      createdId = created.id;
+      setActiveActivities((prev) => [created, ...prev]);
     }
 
-    setActiveActivities((prev) => [created, ...prev]);
-
     if (pubStatus === 'published') {
-      if (created.supervisorEmail) {
-        const orgCert = issueOrganizerCertificateSnapshot({
-          activity: created,
-          authUsers: activeAuthUsers,
-          members: activeMembers,
-          existingSnapshots: activeCertificateSnapshots,
-          language,
-        });
-        if (orgCert.ok && orgCert.certId && orgCert.snapshot) {
-          lockCertificateSnapshot(orgCert.certId, orgCert.snapshot);
-        }
-      }
       pushNotification({
         targetRole: 'member',
         category: 'activity_invitation',
         title: {
-          ar: `دعوة للمشاركة في نشاط جديد: ${created.title.ar}`,
-          en: `New Activity Invitation: ${created.title.en}`,
+          ar: `دعوة للمشاركة في نشاط جديد: ${draft.title.ar}`,
+          en: `New Activity Invitation: ${draft.title.en}`,
         },
         message: {
-          ar: `أُضيف نشاط "${created.title.ar}" في ${created.location.ar} (${created.dateRange}). بادر بالتسجيل قبل امتلاء المقاعد.`,
-          en: `"${created.title.en}" is now open at ${created.location.en} (${created.dateRange}).`,
+          ar: `أُضيف نشاط "${draft.title.ar}" في ${draft.location.ar} (${draft.dateRange}). بادر بالتسجيل قبل امتلاء المقاعد.`,
+          en: `"${draft.title.en}" is now open at ${draft.location.en} (${draft.dateRange}).`,
         },
-        relatedActivityId: created.id,
+        relatedActivityId: createdId,
         actionTab: 'activities',
       });
     } else if (pubStatus === 'pending_approval') {
       pushNotification({
         targetRole: 'supervisor',
-        targetEmail: created.supervisorEmail,
+        targetEmail: resolvedSupervisorEmail,
         category: 'management_invitation',
         title: {
-          ar: `تم إرسال نشاط "${created.title.ar}" لموافقة مدير الموقع`,
-          en: `Activity "${created.title.en}" Sent for Manager Approval`,
+          ar: `تم إرسال نشاط "${draft.title.ar}" لموافقة مدير الموقع`,
+          en: `Activity "${draft.title.en}" Sent for Manager Approval`,
         },
         message: {
-          ar: `نشاط "${created.title.ar}" محفوظ حالياً في قائمة الانتظار ولن يظهر للجمهور حتى موافقة مدير الموقع.`,
-          en: `"${created.title.en}" is awaiting Site Manager approval before publication.`,
+          ar: `نشاط "${draft.title.ar}" محفوظ حالياً في قائمة الانتظار ولن يظهر للجمهور حتى موافقة مدير الموقع.`,
+          en: `"${draft.title.en}" is awaiting Site Manager approval before publication.`,
         },
-        relatedActivityId: created.id,
+        relatedActivityId: createdId,
         actionTab: 'activities',
       });
     }
@@ -1034,12 +978,10 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
 
     if (!isSandboxMode && isValidUuid(act.id)) {
       const dbResult = await updateActivityStatusInSupabase(act, 'pending_approval', currentUser);
-      if (!dbResult.ok || !dbResult.activity) {
+      if (!dbResult.ok) {
         return { ok: false, errorAr: dbResult.errorAr, errorEn: dbResult.errorEn };
       }
-      setActiveActivities((prev) =>
-        prev.map((a) => (a.id === activityId ? dbResult.activity! : a))
-      );
+      await refreshActivitiesFromSupabase();
     } else {
       setActiveActivities((prev) =>
         prev.map((a) =>
@@ -1092,18 +1034,15 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
       : undefined;
 
     if (!isSandboxMode && isValidUuid(targetAct.id)) {
-      const dbResult = await updateActivityStatusInSupabase(
-        targetAct,
-        approved ? 'published' : 'rejected',
-        currentUser,
-        resolvedReason?.ar
+      const dbResult = await reviewActivityPublicationInSupabase(
+        targetAct.id,
+        approved,
+        resolvedReason?.ar || null
       );
-      if (!dbResult.ok || !dbResult.activity) {
+      if (!dbResult.ok) {
         return { ok: false, errorAr: dbResult.errorAr, errorEn: dbResult.errorEn };
       }
-      setActiveActivities((prev) =>
-        prev.map((a) => (a.id === activityId ? dbResult.activity! : a))
-      );
+      await refreshActivitiesFromSupabase();
     } else {
       setActiveActivities((prev) =>
         prev.map((a) =>
@@ -1119,19 +1058,6 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
     }
 
     if (approved) {
-      if (targetAct.supervisorEmail) {
-        const publishedAct: ClubActivity = { ...targetAct, publicationStatus: 'published' };
-        const orgCert = issueOrganizerCertificateSnapshot({
-          activity: publishedAct,
-          authUsers: activeAuthUsers,
-          members: activeMembers,
-          existingSnapshots: activeCertificateSnapshots,
-          language,
-        });
-        if (orgCert.ok && orgCert.certId && orgCert.snapshot) {
-          lockCertificateSnapshot(orgCert.certId, orgCert.snapshot);
-        }
-      }
       pushNotification({
         targetRole: 'supervisor',
         targetEmail: targetAct.supervisorEmail,
@@ -1196,24 +1122,32 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
     if (!targetAct) return { ok: false, errorAr: 'النشاط غير موجود.', errorEn: 'Activity not found.' };
 
     if (!isSandboxMode && isValidUuid(targetAct.id)) {
-      const dbResult = await updateActivityStatusInSupabase(
-        targetAct,
-        publicationStatus,
-        currentUser
-      );
-      if (!dbResult.ok || !dbResult.activity) {
+      const dbResult =
+        publicationStatus === 'archived'
+          ? await archiveActivityInSupabase(targetAct.id, null)
+          : targetAct.publicationStatus === 'pending_approval'
+            ? await reviewActivityPublicationInSupabase(
+                targetAct.id,
+                publicationStatus === 'published',
+                null
+              )
+            : await updateActivityStatusInSupabase(targetAct, publicationStatus, currentUser);
+      if (!dbResult.ok) {
         return { ok: false, errorAr: dbResult.errorAr, errorEn: dbResult.errorEn };
       }
-      setActiveActivities((prev) =>
-        prev.map((a) => (a.id === activityId ? dbResult.activity! : a))
-      );
+      await refreshActivitiesFromSupabase();
       return { ok: true };
     }
 
     setActiveActivities((prev) =>
       prev.map((a) =>
         a.id === activityId
-          ? { ...a, publicationStatus, rejectionReason: undefined }
+          ? {
+              ...a,
+              publicationStatus,
+              rejectionReason: undefined,
+              ...(publicationStatus === 'archived' ? { archivedAt: new Date().toISOString() } : {}),
+            }
           : a
       )
     );
@@ -1240,12 +1174,10 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
         supervisorMember,
         currentUser
       );
-      if (!dbResult.ok || !dbResult.activity) {
+      if (!dbResult.ok) {
         return { ok: false, errorAr: dbResult.errorAr, errorEn: dbResult.errorEn };
       }
-      setActiveActivities((prev) =>
-        prev.map((a) => (a.id === activityId ? dbResult.activity! : a))
-      );
+      await refreshActivitiesFromSupabase();
     } else {
       setActiveActivities((prev) =>
         prev.map((a) =>
@@ -1279,11 +1211,11 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
     return { ok: true };
   };
 
-  const handleUpdateRequestStatus = (
+  const handleUpdateRequestStatus = async (
     id: string,
     status: RequestStatus,
     rejectionReason?: string
-  ): { ok: boolean; errorAr?: string; errorEn?: string } => {
+  ): Promise<{ ok: boolean; errorAr?: string; errorEn?: string }> => {
     const targetReq = activeRequestsRef.current.find((r) => r.id === id);
     if (!targetReq) {
       return {
@@ -1347,8 +1279,8 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
             en: `Enrollment Confirmed — "${targetReq.activityTitle.en}"`,
           },
           message: {
-            ar: `وافق منظم النشاط على طلب تسجيلك. يمكنك الآن متابعة تفاصيل النشاط وشهادات المشاركة من حسابك.`,
-            en: `Your enrollment request was approved. View activity details and certificates in your dashboard.`,
+            ar: `وافق منظم النشاط على طلب تسجيلك. يمكنك الآن متابعة تفاصيل النشاط من حسابك.`,
+            en: `Your enrollment request was approved. View activity details in your dashboard.`,
           },
           relatedActivityId: targetReq.activityId,
           actionTab: 'activities',
@@ -1422,18 +1354,6 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
           }
         : undefined;
 
-    setActiveRequests((prev) =>
-      prev.map((r) =>
-        r.id === id
-          ? {
-              ...r,
-              status,
-              rejectionReason: status === 'rejected' ? resolvedRejectionReason : undefined,
-            }
-          : r
-      )
-    );
-
     if (reqType === 'organize' && status === 'approved' && targetReq.status !== 'approved') {
       const todayStr = todayFormatted();
       const endDateStr = new Date(Date.now() + 30 * 86400000)
@@ -1444,7 +1364,7 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
         5,
         Math.min(500, Number(targetReq.proposedCapacity) || 35)
       );
-      handleAddActivity(
+      const createRes = await handleAddActivity(
         {
           category: targetReq.proposedCategory || 'cultural',
           title: targetReq.activityTitle,
@@ -1469,6 +1389,21 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
           publicationStatus: 'published',
         },
         currentUser
+      );
+      if (!createRes.ok) {
+        return createRes;
+      }
+
+      setActiveRequests((prev) =>
+        prev.map((r) =>
+          r.id === id
+            ? {
+                ...r,
+                status,
+                rejectionReason: undefined,
+              }
+            : r
+        )
       );
 
       if (targetReq.email) {
@@ -1523,49 +1458,52 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
         const existingAct = activeActivitiesRef.current.find(
           (a) => a.id === targetReq.activityId
         );
-        if (!isSandboxMode && existingAct && isValidUuid(existingAct.id)) {
-          void updateActivityInSupabase(
-            existingAct.id,
-            changes,
-            existingAct,
-            currentUser
-          ).then((res) => {
-            if (res.ok && res.activity) {
-              setActiveActivities((prev) =>
-                prev.map((a) => (a.id === existingAct.id ? res.activity! : a))
-              );
-            }
-          });
+        if (!isSandboxMode && isValidUuid(targetReq.activityId)) {
+          const reviewRes = await reviewActivityPublicationInSupabase(
+            targetReq.activityId,
+            true,
+            null
+          );
+          if (!reviewRes.ok) {
+            return reviewRes;
+          }
+          await refreshActivitiesFromSupabase();
+        } else if (existingAct) {
+          setActiveActivities((prev) =>
+            prev.map((a) =>
+              a.id === targetReq.activityId
+                ? {
+                    ...a,
+                    title: changes.title,
+                    category: changes.category,
+                    description: changes.description,
+                    schedule: changes.schedule,
+                    scheduleDays: changes.scheduleDays,
+                    scheduleTime: changes.scheduleTime,
+                    isRecurring: changes.isRecurring,
+                    detailedSchedule: changes.detailedSchedule,
+                    startDate: changes.startDate,
+                    endDate: changes.endDate,
+                    dateRange: changes.dateRange,
+                    minAge: changes.minAge,
+                    maxAge: changes.maxAge,
+                    ageGroup: changes.ageGroup,
+                    location: changes.location,
+                    capacity: Math.max(a.participantsCount, changes.capacity),
+                    image: changes.image,
+                    conditions: changes.conditions,
+                    registrationDeadline: changes.registrationDeadline,
+                    detailedProgram: changes.detailedProgram,
+                    programSections: changes.programSections,
+                    additionalDetails: changes.additionalDetails,
+                  }
+                : a
+            )
+          );
         }
-        setActiveActivities((prev) =>
-          prev.map((a) =>
-            a.id === targetReq.activityId
-              ? {
-                  ...a,
-                  title: changes.title,
-                  category: changes.category,
-                  description: changes.description,
-                  schedule: changes.schedule,
-                  scheduleDays: changes.scheduleDays,
-                  scheduleTime: changes.scheduleTime,
-                  isRecurring: changes.isRecurring,
-                  detailedSchedule: changes.detailedSchedule,
-                  startDate: changes.startDate,
-                  endDate: changes.endDate,
-                  dateRange: changes.dateRange,
-                  minAge: changes.minAge,
-                  maxAge: changes.maxAge,
-                  ageGroup: changes.ageGroup,
-                  location: changes.location,
-                  capacity: Math.max(a.participantsCount, changes.capacity),
-                  image: changes.image,
-                  conditions: changes.conditions,
-                  registrationDeadline: changes.registrationDeadline,
-                  detailedProgram: changes.detailedProgram,
-                  programSections: changes.programSections,
-                  additionalDetails: changes.additionalDetails,
-                }
-              : a
+        setActiveRequests((prev) =>
+          prev.map((r) =>
+            r.id === id ? { ...r, status, rejectionReason: undefined } : r
           )
         );
         pushNotification({
@@ -1584,6 +1522,22 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
           actionTab: 'activities',
         });
       } else if (status === 'rejected') {
+        if (!isSandboxMode && isValidUuid(targetReq.activityId)) {
+          const reviewRes = await reviewActivityPublicationInSupabase(
+            targetReq.activityId,
+            false,
+            resolvedRejectionReason?.ar || null
+          );
+          if (!reviewRes.ok) {
+            return reviewRes;
+          }
+          await refreshActivitiesFromSupabase();
+        }
+        setActiveRequests((prev) =>
+          prev.map((r) =>
+            r.id === id ? { ...r, status, rejectionReason: resolvedRejectionReason } : r
+          )
+        );
         pushNotification({
           targetRole: 'supervisor',
           targetEmail: targetReq.email,
@@ -1607,9 +1561,22 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
     } else if (reqType === 'delete_activity' && targetReq.status !== status) {
       if (status === 'approved') {
         if (!isSandboxMode && isValidUuid(targetReq.activityId)) {
-          void deleteActivityInSupabase(targetReq.activityId);
+          const archiveRes = await archiveActivityInSupabase(
+            targetReq.activityId,
+            targetReq.notes?.ar || null
+          );
+          if (!archiveRes.ok) {
+            return archiveRes;
+          }
+          await refreshActivitiesFromSupabase();
+        } else {
+          setActiveActivities((prev) => prev.filter((a) => a.id !== targetReq.activityId));
         }
-        setActiveActivities((prev) => prev.filter((a) => a.id !== targetReq.activityId));
+        setActiveRequests((prev) =>
+          prev.map((r) =>
+            r.id === id ? { ...r, status, rejectionReason: undefined } : r
+          )
+        );
         setActiveEnrolledByUser((prev) => {
           const next: Record<string, string[]> = {};
           Object.entries(prev).forEach(([k, ids]) => {
@@ -1632,6 +1599,11 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
           actionTab: 'activities',
         });
       } else if (status === 'rejected') {
+        setActiveRequests((prev) =>
+          prev.map((r) =>
+            r.id === id ? { ...r, status, rejectionReason: resolvedRejectionReason } : r
+          )
+        );
         pushNotification({
           targetRole: 'supervisor',
           targetEmail: targetReq.email,
@@ -1653,6 +1625,11 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
         });
       }
     } else if (reqType === 'become_organizer' && status === 'approved' && targetReq.status !== 'approved') {
+      setActiveRequests((prev) =>
+        prev.map((r) =>
+          r.id === id ? { ...r, status, rejectionReason: undefined } : r
+        )
+      );
       const catMeta = ACTIVITY_CATEGORIES.find((c) => c.id === targetReq.proposedCategory);
       if (targetReq.email) {
         const targetEmailLower = targetReq.email.toLowerCase();
@@ -1710,6 +1687,11 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
         actionTab: 'activities',
       });
     } else if (reqType === 'become_organizer' && status === 'rejected' && targetReq.status !== 'rejected') {
+      setActiveRequests((prev) =>
+        prev.map((r) =>
+          r.id === id ? { ...r, status, rejectionReason: resolvedRejectionReason } : r
+        )
+      );
       pushNotification({
         targetRole: 'member',
         targetEmail: targetReq.email,
@@ -1729,6 +1711,11 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
         actionTab: 'requests',
       });
     } else if (reqType === 'organize' && status === 'rejected' && targetReq.status !== 'rejected') {
+      setActiveRequests((prev) =>
+        prev.map((r) =>
+          r.id === id ? { ...r, status, rejectionReason: resolvedRejectionReason } : r
+        )
+      );
       pushNotification({
         targetRole: 'member',
         targetEmail: targetReq.email,
@@ -1747,6 +1734,18 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
         },
         actionTab: 'requests',
       });
+    } else {
+      setActiveRequests((prev) =>
+        prev.map((r) =>
+          r.id === id
+            ? {
+                ...r,
+                status,
+                rejectionReason: status === 'rejected' ? resolvedRejectionReason : undefined,
+              }
+            : r
+        )
+      );
     }
 
     return { ok: true };
@@ -1796,45 +1795,21 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
     }
 
     if (nextConfirmed) {
-      const holderUser =
-        activeAuthUsers.find(
-          (u) =>
-            (req.userId && u.id === req.userId) ||
-            (req.email && u.email.toLowerCase() === req.email.trim().toLowerCase())
-        ) || null;
-      const confirmedReq: EnrollmentRequest = {
-        ...req,
-        status: 'approved',
-        attendanceConfirmed: true,
-      };
-      const issued = issueParticipationCertificateSnapshot({
-        activity: act,
-        request: confirmedReq,
-        holderUser,
-        authUsers: activeAuthUsers,
-        members: activeMembers,
-        existingSnapshots: activeCertificateSnapshots,
-        language,
+      pushNotification({
+        targetRole: 'member',
+        targetEmail: req.email,
+        category: 'registration_confirmed',
+        title: {
+          ar: `تم تأكيد حضورك في "${req.activityTitle.ar}"`,
+          en: `Attendance Confirmed — "${req.activityTitle.en}"`,
+        },
+        message: {
+          ar: `أكّد منظم النشاط حضورك في "${req.activityTitle.ar}".`,
+          en: `Your attendance in "${req.activityTitle.en}" was confirmed.`,
+        },
+        relatedActivityId: req.activityId,
+        actionTab: 'activities',
       });
-      if (issued.ok && issued.certId && issued.snapshot) {
-        lockCertificateSnapshot(issued.certId, issued.snapshot);
-
-        pushNotification({
-          targetRole: 'member',
-          targetEmail: req.email,
-          category: 'registration_confirmed',
-          title: {
-            ar: `تم تأكيد حضورك في "${req.activityTitle.ar}"`,
-            en: `Attendance Confirmed — "${req.activityTitle.en}"`,
-          },
-          message: {
-            ar: `أكّد منظم النشاط حضورك في "${req.activityTitle.ar}" وأصبحت شهادة المشاركة متاحة ومعتمدة في حسابك.`,
-            en: `Your attendance in "${req.activityTitle.en}" was confirmed and your Participation Certificate is now verified.`,
-          },
-          relatedActivityId: req.activityId,
-          actionTab: 'certificates',
-        });
-      }
     }
   };
 
@@ -1883,30 +1858,6 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
     }
 
     if (nextChecked) {
-      const holderUser =
-        activeAuthUsers.find(
-          (u) =>
-            (req.userId && u.id === req.userId) ||
-            (req.email && u.email.toLowerCase() === req.email.trim().toLowerCase())
-        ) || null;
-      const checkedReq: EnrollmentRequest = {
-        ...req,
-        status: 'approved',
-        checkedInToday: true,
-      };
-      const issued = issueParticipationCertificateSnapshot({
-        activity: act,
-        request: checkedReq,
-        holderUser,
-        authUsers: activeAuthUsers,
-        members: activeMembers,
-        existingSnapshots: activeCertificateSnapshots,
-        language,
-      });
-      if (issued.ok && issued.certId && issued.snapshot) {
-        lockCertificateSnapshot(issued.certId, issued.snapshot);
-      }
-
       pushNotification({
         targetRole: 'member',
         targetEmail: req.email,
@@ -1920,7 +1871,7 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
           en: `Your day-of attendance was recorded at ${nowTime} for "${req.activityTitle.en}".`,
         },
         relatedActivityId: req.activityId,
-        actionTab: 'certificates',
+        actionTab: 'activities',
       });
     }
   };
@@ -1984,13 +1935,33 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
     });
   };
 
-  const handleRequestEditActivity = (
+  const handleRequestEditActivity = async (
     activityId: string,
     proposedChanges: ActivityProposedChanges,
     reason?: string
-  ) => {
+  ): Promise<{ ok: boolean; errorAr?: string; errorEn?: string }> => {
     const act = activeActivities.find((a) => a.id === activityId);
-    if (!act || !canManageActivity(currentUser, act)) return;
+    if (!act || !canManageActivity(currentUser, act)) {
+      return {
+        ok: false,
+        errorAr: 'ليست لديك صلاحية طلب تعديل هذا النشاط.',
+        errorEn: 'You do not have permission to request edits for this activity.',
+      };
+    }
+
+    if (!isSandboxMode && isValidUuid(act.id)) {
+      const dbResult = await updateActivityInSupabase(
+        activityId,
+        proposedChanges,
+        act,
+        currentUser,
+        true
+      );
+      if (!dbResult.ok) {
+        return { ok: false, errorAr: dbResult.errorAr, errorEn: dbResult.errorEn };
+      }
+      await refreshActivitiesFromSupabase();
+    }
 
     const today = todayFormatted();
     const matched = activeMembers.find(
@@ -2021,6 +1992,7 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
           },
     };
     setActiveRequests((prev) => [newReq, ...prev]);
+    return { ok: true };
   };
 
   const handleRequestDeleteActivity = (activity: ClubActivity, reason?: string) => {
@@ -2074,14 +2046,13 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
         activityId,
         changes,
         act,
-        currentUser
+        currentUser,
+        false
       );
-      if (!dbResult.ok || !dbResult.activity) {
+      if (!dbResult.ok) {
         return { ok: false, errorAr: dbResult.errorAr, errorEn: dbResult.errorEn };
       }
-      setActiveActivities((prev) =>
-        prev.map((a) => (a.id === activityId ? dbResult.activity! : a))
-      );
+      await refreshActivitiesFromSupabase();
       return { ok: true };
     }
 
@@ -2108,6 +2079,7 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
               location: changes.location,
               capacity: Math.max(a.participantsCount, changes.capacity),
               image: changes.image,
+              ...(changes.imagePath !== undefined ? { imagePath: changes.imagePath || undefined } : {}),
               conditions: changes.conditions,
               registrationDeadline: changes.registrationDeadline,
               detailedProgram: changes.detailedProgram,
@@ -2121,25 +2093,28 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
   };
 
   const handleDirectDeleteActivity = async (
-    activityId: string
+    activityId: string,
+    reason?: string
   ): Promise<{ ok: boolean; errorAr?: string; errorEn?: string }> => {
     const act = activeActivities.find((a) => a.id === activityId);
     if (!act || !canMutateActivityDirect(currentUser, act)) {
       return {
         ok: false,
-        errorAr: 'ليست لديك صلاحية حذف هذا النشاط مباشرة.',
-        errorEn: 'You do not have permission to delete this activity directly.',
+        errorAr: 'ليست لديك صلاحية أرشفة هذا النشاط مباشرة.',
+        errorEn: 'You do not have permission to archive this activity directly.',
       };
     }
 
     if (!isSandboxMode && isValidUuid(act.id)) {
-      const dbResult = await deleteActivityInSupabase(activityId);
+      const dbResult = await archiveActivityInSupabase(activityId, reason);
       if (!dbResult.ok) {
         return { ok: false, errorAr: dbResult.errorAr, errorEn: dbResult.errorEn };
       }
+      await refreshActivitiesFromSupabase();
+    } else {
+      setActiveActivities((prev) => prev.filter((a) => a.id !== activityId));
     }
 
-    setActiveActivities((prev) => prev.filter((a) => a.id !== activityId));
     setActiveEnrolledByUser((prev) => {
       const next: Record<string, string[]> = {};
       Object.entries(prev).forEach(([k, ids]) => {
@@ -2368,82 +2343,6 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
       relatedActivityId: created.activityId,
       actionTab: 'reports',
     });
-  };
-
-  const handleSetCertificateAccreditation = (
-    certId: string,
-    verified: boolean,
-    meta?: {
-      targetEmail?: string;
-      targetRole?: AccountRole;
-      activityTitle?: BilingualText;
-      snapshot?: CertificateSnapshot;
-    }
-  ) => {
-    if (!assertAuthorized(currentUser, 'admin:accredit_certificates', activeRolePermissions).ok) {
-      return;
-    }
-    setActiveCertificateApprovals((prev) => ({ ...prev, [certId]: verified }));
-    setActiveCustomCertificates((prev) =>
-      prev.map((c) => (c.id === certId ? { ...c, verified } : c))
-    );
-    if (verified && meta?.snapshot) {
-      lockCertificateSnapshot(certId, { ...meta.snapshot, verified: true });
-    }
-    if (verified && meta?.activityTitle) {
-      pushNotification({
-        targetRole: meta.targetRole === 'supervisor' ? 'supervisor' : 'member',
-        targetEmail: meta.targetEmail,
-        category: 'registration_confirmed',
-        title: {
-          ar: `تم اعتماد وإصدار شهادتك لنشاط "${meta.activityTitle.ar}"`,
-          en: `Certificate Accredited — "${meta.activityTitle.en}"`,
-        },
-        message: {
-          ar: 'اعتمد مدير الموقع شهادتك الرسمية ويمكنك الآن معاينتها وتحميلها أو طباعتها من قسم الشهادات.',
-          en: 'The Site Manager accredited your official certificate. Preview, print, or download it from Certificates.',
-        },
-        actionTab: 'certificates',
-      });
-    }
-  };
-
-  const handleIssueCustomCertificate = (
-    draft: Omit<CustomCertificateRecord, 'id' | 'certificateNumber' | 'issuedDate'>
-  ) => {
-    if (!assertAuthorized(currentUser, 'admin:accredit_certificates', activeRolePermissions).ok) {
-      return;
-    }
-    const today = todayFormatted();
-    const isOrg = draft.kind === 'organization';
-    const created: CustomCertificateRecord = {
-      ...draft,
-      directorName: draft.directorName?.trim() || DEFAULT_CLUB_DIRECTOR_NAME,
-      supervisorName: isOrg ? undefined : draft.supervisorName?.trim(),
-      snapshotLocked: true,
-      id: generateSecureId('cert-custom'),
-      certificateNumber: `ERTH-ACC-${String(3100 + activeCustomCertificates.length + 1)}`,
-      issuedDate: today,
-    };
-    setActiveCustomCertificates((prev) => [created, ...prev]);
-    if (created.verified) {
-      pushNotification({
-        targetRole: created.role === 'supervisor' ? 'supervisor' : 'member',
-        targetEmail: created.holderEmail,
-        category: 'registration_confirmed',
-        title: {
-          ar: `إصدار شهادة معتمدة جديدة: ${created.activityTitle.ar}`,
-          en: `New Accredited Certificate Issued: ${created.activityTitle.en}`,
-        },
-        message: {
-          ar: `أصدرت إدارة النادي شهادة ${
-            created.kind === 'organization' ? 'تقدير لمنظم النشاط' : 'مشاركة وتقدير'
-          } باسم ${created.holderName}.`,
-          en: `Club administration issued a certificate for ${created.holderName}.`,
-        },
-        actionTab: 'certificates',
-      });
-    }
   };
 
   const handleSendAdminNotification = (payload: {
@@ -3299,9 +3198,6 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
                           notifications={activeNotifications}
                           participantMessages={activeParticipantMessages}
                           activityReports={activeActivityReports}
-                          certificateApprovals={activeCertificateApprovals}
-                          customCertificates={activeCustomCertificates}
-                          certificateSnapshots={activeCertificateSnapshots}
                           siteContent={activeSiteContent}
                           siteContentDraft={activeSiteContentDraft}
                           siteContentHistory={activeSiteContentHistory}
@@ -3338,8 +3234,6 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
                           onAddMember={handleAddMember}
                           onUpdateMember={handleUpdateMember}
                           onDeleteMember={handleDeleteMember}
-                          onSetCertificateAccreditation={handleSetCertificateAccreditation}
-                          onIssueCustomCertificate={handleIssueCustomCertificate}
                           onUpdateSiteContent={handleUpdateSiteContent}
                           onResetSiteContent={handleResetSiteContent}
                           onSaveSiteDraft={handleSaveSiteDraft}

@@ -2,7 +2,6 @@ import React, { useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   Award,
-  BadgeCheck,
   Calendar,
   Camera,
   ClipboardCheck,
@@ -270,11 +269,6 @@ export const MembershipPage: React.FC<MembershipPageProps> = ({
       icon: HeartHandshake,
       ar: 'فرص التطوع والمبادرات',
       en: 'Volunteer & initiatives',
-    },
-    {
-      icon: BadgeCheck,
-      ar: 'شهادات معتمدة عند المشاركة',
-      en: 'Verified certificates',
     },
   ];
 
@@ -817,8 +811,8 @@ export const MembershipPage: React.FC<MembershipPageProps> = ({
         </div>
         <p className="text-sm text-slate-600 dark:text-sky-50/85 leading-relaxed">
           {isAr
-            ? 'يلتزم نادي إرث بحماية بيانات الأعضاء واستخدامها حصراً لأغراض التسجيل، التنسيق الإداري، وإصدار شهادات المشاركة المعتمدة. يشترط الالتزام بمدونة السلوك الشبابي واحترام قيم العمل التطوعي والتعاون داخل جميع أنشطة النادي.'
-            : 'Erth Club safeguards member data strictly for registration, administrative coordination, and certified participation records. Members agree to uphold the youth code of conduct and collaborative values across all activities.'}
+            ? 'يلتزم نادي إرث بحماية بيانات الأعضاء واستخدامها حصراً لأغراض التسجيل والتنسيق الإداري. يشترط الالتزام بمدونة السلوك الشبابي واحترام قيم العمل التطوعي والتعاون داخل جميع أنشطة النادي.'
+            : 'Erth Club safeguards member data strictly for registration and administrative coordination. Members agree to uphold the youth code of conduct and collaborative values across all activities.'}
         </p>
         <div className="mt-5 flex justify-end">
           <motion.button

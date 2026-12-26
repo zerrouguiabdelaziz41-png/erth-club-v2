@@ -91,6 +91,7 @@ export interface ClubActivity {
   participantsCount: number;
   capacity: number;
   image: string;
+  imagePath?: string;
   gallery?: string[];
   iconName?:
     | 'book'
@@ -190,6 +191,7 @@ export interface ActivityProposedChanges {
   location: BilingualText;
   capacity: number;
   image: string;
+  imagePath?: string;
   conditions?: BilingualText;
   registrationDeadline?: string;
   detailedProgram?: BilingualText;
@@ -317,45 +319,6 @@ export interface ActivityReport {
   recommendations?: string;
 }
 
-export interface CustomCertificateRecord {
-  id: string;
-  certificateNumber: string;
-  recipientUserId?: string;
-  holderName: string;
-  holderEmail?: string;
-  role: AccountRole;
-  activityId?: string;
-  activityTitle: BilingualText;
-  activityIconName?: ClubActivity['iconName'];
-  dateRange: string;
-  location: BilingualText;
-  issuedDate: string;
-  kind: 'participation' | 'organization';
-  directorName?: string;
-  supervisorName?: string;
-  snapshotLocked?: boolean;
-  verified: boolean;
-}
-
-export interface CertificateSnapshot {
-  id: string;
-  certificateNumber: string;
-  holderUserId?: string;
-  holderEmail: string;
-  holderName: string;
-  role: AccountRole;
-  activityId: string;
-  activityTitle: BilingualText;
-  activityIconName?: ClubActivity['iconName'];
-  dateRange: string;
-  location: BilingualText;
-  issuedDate: string;
-  kind: 'participation' | 'organization';
-  directorName: string;
-  supervisorName?: string;
-  verified: boolean;
-}
-
 export type HomeSectionId = 'activities' | 'events' | 'news' | 'membership';
 
 export type SiteFontPairId =
@@ -433,7 +396,6 @@ export interface RolePermissionsMatrix {
     canEnrollActivities: boolean;
     canProposeActivities: boolean;
     canApplyOrganizer: boolean;
-    canDownloadCertificates: boolean;
   };
   supervisor: {
     canCreateDrafts: boolean;
@@ -447,7 +409,6 @@ export interface RolePermissionsMatrix {
     canApproveActivitiesAndEdits: boolean;
     canManageMembersAndRoles: boolean;
     canEditSiteContent: boolean;
-    canAccreditCertificates: boolean;
   };
 }
 

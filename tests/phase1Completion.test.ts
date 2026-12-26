@@ -1,17 +1,11 @@
 import { beforeEach, describe, expect, it } from 'bun:test';
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 import {
   ActivityEnrollmentWorkflowState,
   DualModeStoreSlice,
   canMutateOwnProfile,
-  computeEarnedCertificates,
   getMemberEnrolledActivityIds,
   getMemberScopedNotifications,
   getMemberScopedRequests,
-  issueOrganizerCertificateSnapshot,
-  issueParticipationCertificateSnapshot,
-  resolveActivitySupervisorInfo,
   resolveMemberScopedProfile,
   reviewEnrollmentRequestTransition,
   selectActiveStoreSlice,
@@ -19,12 +13,6 @@ import {
   updateActiveStoreSlice,
   updateScopedProfileRecords,
 } from '../src/services/clubDomain';
-import {
-  CertificateModal,
-  DEFAULT_CLUB_DIRECTOR_NAME,
-  ParticipationCertificate,
-  downloadCertificatePng,
-} from '../src/components/CertificateModal';
 import {
   createSandboxInitialActivities,
   MOCK_SANDBOX_MEMBERS,
@@ -39,7 +27,6 @@ import {
 } from '../src/services/dataService';
 import {
   AuthUser,
-  CertificateSnapshot,
   ClubActivity,
   ClubMemberRecord,
   ClubNotification,
@@ -262,7 +249,7 @@ describe('Phase 1 Completion Audit & End-to-End Domain Suites', () => {
       expect(unknownProfile.effectiveMembershipNumber).toBe('');
     });
 
-    it('isolates requests, enrollments, notifications, and certificates between two members', () => {
+    it('isolates requests, enrollments, and notifications between two members', () => {
       const reqsForA = getMemberScopedRequests(allRequests, memberA, memberA.email);
       const reqsForB = getMemberScopedRequests(allRequests, memberB, memberB.email);
       expect(reqsForA.map((r) => r.id)).toEqual(['req-a-1']);
@@ -277,45 +264,6 @@ describe('Phase 1 Completion Audit & End-to-End Domain Suites', () => {
       const notifsB = getMemberScopedNotifications(notifications, 'member', memberB.email);
       expect(notifsA.map((n) => n.id)).toEqual(['not-a']);
       expect(notifsB.map((n) => n.id)).toEqual(['not-b']);
-
-      const certsA = computeEarnedCertificates({
-        activeRole: 'member',
-        currentUser: memberA,
-        effectiveEmail: memberA.email,
-        effectiveFullName: memberA.fullName,
-        effectiveJoinedDate: recordA.joinedDate,
-        activities: [activity1, activity2],
-        supervisedActivities: [],
-        myMemberRequests: reqsForA,
-        enrolledActivities: [activity1],
-        authUsers: [memberA, memberB, organizerUser],
-        members: allMembers,
-        certificateApprovals: {},
-        certificateSnapshots: {},
-        customCertificates: [],
-        language: 'ar',
-      });
-      const certsB = computeEarnedCertificates({
-        activeRole: 'member',
-        currentUser: memberB,
-        effectiveEmail: memberB.email,
-        effectiveFullName: memberB.fullName,
-        effectiveJoinedDate: recordB.joinedDate,
-        activities: [activity1, activity2],
-        supervisedActivities: [],
-        myMemberRequests: reqsForB,
-        enrolledActivities: [],
-        authUsers: [memberA, memberB, organizerUser],
-        members: allMembers,
-        certificateApprovals: {},
-        certificateSnapshots: {},
-        customCertificates: [],
-        language: 'ar',
-      });
-
-      expect(certsA).toHaveLength(1);
-      expect(certsA[0].holderName).toBe(memberA.fullName);
-      expect(certsB).toHaveLength(0);
     });
 
     it('blocks Member A from modifying Member B profile or hijacking Member B email', () => {
@@ -528,372 +476,7 @@ describe('Phase 1 Completion Audit & End-to-End Domain Suites', () => {
     });
   });
 
-  describe('3. Certificates, Signatures, Snapshots, Preview & PNG Export (الشهادات والتوقيعات)', () => {
-    const organizer = makeAuthUser({
-      id: 'usr-org-cert',
-      email: 'karim.org@erth-test.local',
-      fullName: 'كريم قاسمي',
-      role: 'organizer',
-    });
-    const member = makeAuthUser({
-      id: 'usr-mem-cert',
-      email: 'amina.mem@erth-test.local',
-      fullName: 'أمينة بن عيسى',
-      role: 'member',
-    });
-    const orgRecord = makeMemberRecord({
-      id: 'mem-org-cert',
-      email: organizer.email,
-      name: { ar: organizer.fullName, en: organizer.fullName },
-      role: 'supervisor',
-    });
-    const memRecord = makeMemberRecord({
-      id: 'mem-usr-cert',
-      email: member.email,
-      name: { ar: member.fullName, en: member.fullName },
-      role: 'member',
-    });
-
-    const activity = makeActivity({
-      id: 'act-cert-1',
-      title: { ar: 'الأمسيات الشعرية', en: 'Poetry Evenings' },
-      supervisor: { ar: 'نص شكلي قديم', en: 'Legacy Label' },
-      supervisorEmail: organizer.email,
-      publicationStatus: 'published',
-    });
-
-    const approvedAttendedReq: EnrollmentRequest = {
-      id: 'req-cert-1001',
-      userId: member.id,
-      requestType: 'enrollment',
-      applicantName: { ar: member.fullName, en: member.fullName },
-      activityId: activity.id,
-      activityTitle: activity.title,
-      date: '2026/12/15',
-      status: 'approved',
-      attendanceConfirmed: true,
-      email: member.email,
-    };
-
-    it('issues member cert with Director + Supervisor from organizer account, and organizer cert with Director ONLY', () => {
-      const partIssue = issueParticipationCertificateSnapshot({
-        activity,
-        request: approvedAttendedReq,
-        holderUser: member,
-        authUsers: [organizer, member],
-        members: [orgRecord, memRecord],
-        existingSnapshots: {},
-        language: 'ar',
-      });
-      expect(partIssue.ok).toBe(true);
-      expect(partIssue.snapshot?.directorName).toBe('ABDELAZIZ ZERROUGUI');
-      // Extracted dynamically from organizer account, NOT activity.supervisor placeholder
-      expect(partIssue.snapshot?.supervisorName).toBe('كريم قاسمي');
-      expect(partIssue.snapshot?.holderName).toBe('أمينة بن عيسى');
-
-      const orgIssue = issueOrganizerCertificateSnapshot({
-        activity,
-        authUsers: [organizer, member],
-        members: [orgRecord, memRecord],
-        existingSnapshots: partIssue.nextSnapshots,
-        issuedDate: '2026/12/15',
-        language: 'ar',
-      });
-      expect(orgIssue.ok).toBe(true);
-      expect(orgIssue.snapshot?.directorName).toBe('ABDELAZIZ ZERROUGUI');
-      // Organizer certificate must have NO supervisor signature
-      expect(orgIssue.snapshot?.supervisorName).toBeUndefined();
-      expect(orgIssue.snapshot?.holderName).toBe('كريم قاسمي');
-    });
-
-    it('REFUSES to issue or compute certificates when supervisor does not exist', () => {
-      const ghostActivity = makeActivity({
-        id: 'act-ghost',
-        supervisorEmail: 'nonexistent.supervisor@erth-test.local',
-        publicationStatus: 'published',
-      });
-
-      expect(
-        resolveActivitySupervisorInfo(ghostActivity, [organizer, member], [orgRecord, memRecord], 'ar').found
-      ).toBe(false);
-
-      const refusedPart = issueParticipationCertificateSnapshot({
-        activity: ghostActivity,
-        request: { ...approvedAttendedReq, activityId: ghostActivity.id },
-        holderUser: member,
-        authUsers: [organizer, member],
-        members: [orgRecord, memRecord],
-        existingSnapshots: {},
-        language: 'ar',
-      });
-      expect(refusedPart.ok).toBe(false);
-      expect(refusedPart.snapshot).toBeUndefined();
-
-      const refusedOrg = issueOrganizerCertificateSnapshot({
-        activity: ghostActivity,
-        authUsers: [organizer, member],
-        members: [orgRecord, memRecord],
-        existingSnapshots: {},
-        language: 'ar',
-      });
-      expect(refusedOrg.ok).toBe(false);
-
-      const computedWhenMissingSup = computeEarnedCertificates({
-        activeRole: 'member',
-        currentUser: member,
-        effectiveEmail: member.email,
-        effectiveFullName: member.fullName,
-        effectiveJoinedDate: '2026/12/01',
-        activities: [ghostActivity],
-        supervisedActivities: [],
-        myMemberRequests: [{ ...approvedAttendedReq, activityId: ghostActivity.id }],
-        enrolledActivities: [ghostActivity],
-        authUsers: [organizer, member],
-        members: [orgRecord, memRecord],
-        certificateApprovals: {},
-        certificateSnapshots: {},
-        customCertificates: [],
-        language: 'ar',
-      });
-      expect(computedWhenMissingSup).toHaveLength(0);
-    });
-
-    it('keeps issued certificate holder & signer names immutable when accounts are renamed later', () => {
-      // Step 1: Issue & lock snapshots at original names
-      const partLock = issueParticipationCertificateSnapshot({
-        activity,
-        request: approvedAttendedReq,
-        holderUser: member,
-        authUsers: [organizer, member],
-        members: [orgRecord, memRecord],
-        existingSnapshots: {},
-        language: 'ar',
-      });
-      const orgLock = issueOrganizerCertificateSnapshot({
-        activity,
-        authUsers: [organizer, member],
-        members: [orgRecord, memRecord],
-        existingSnapshots: partLock.nextSnapshots,
-        issuedDate: '2026/12/15',
-        language: 'ar',
-      });
-      const lockedSnapshots: Record<string, CertificateSnapshot> = orgLock.nextSnapshots;
-
-      // Step 2: Rename BOTH member and organizer accounts later
-      const renamedMemRes = updateScopedProfileRecords({
-        actingUser: member,
-        updates: { fullName: 'أمينة الاسم الجديد' },
-        authUsers: [organizer, member],
-        members: [orgRecord, memRecord],
-      });
-      const renamedOrgRes = updateScopedProfileRecords({
-        actingUser: organizer,
-        updates: { fullName: 'كريم الاسم الجديد' },
-        authUsers: renamedMemRes.nextAuthUsers!,
-        members: renamedMemRes.nextMembers!,
-      });
-
-      const updatedMember = renamedOrgRes.nextAuthUsers!.find((u) => u.id === member.id)!;
-      const updatedOrganizer = renamedOrgRes.nextAuthUsers!.find((u) => u.id === organizer.id)!;
-
-      // Old member participation cert still preserves BOTH old beneficiary name and old supervisor name
-      const memberCertsAfterRename = computeEarnedCertificates({
-        activeRole: 'member',
-        currentUser: updatedMember,
-        effectiveEmail: updatedMember.email,
-        effectiveFullName: updatedMember.fullName,
-        effectiveJoinedDate: memRecord.joinedDate,
-        activities: [activity],
-        supervisedActivities: [],
-        myMemberRequests: [approvedAttendedReq],
-        enrolledActivities: [activity],
-        authUsers: renamedOrgRes.nextAuthUsers!,
-        members: renamedOrgRes.nextMembers!,
-        certificateApprovals: {},
-        certificateSnapshots: lockedSnapshots,
-        customCertificates: [],
-        language: 'ar',
-      });
-      expect(memberCertsAfterRename).toHaveLength(1);
-      expect(memberCertsAfterRename[0].holderName).toBe('أمينة بن عيسى');
-      expect(memberCertsAfterRename[0].supervisorName).toBe('كريم قاسمي');
-
-      // Old organizer appreciation cert still preserves old organizer name
-      const orgCertsAfterRename = computeEarnedCertificates({
-        activeRole: 'supervisor',
-        currentUser: updatedOrganizer,
-        effectiveEmail: updatedOrganizer.email,
-        effectiveFullName: updatedOrganizer.fullName,
-        effectiveJoinedDate: orgRecord.joinedDate,
-        activities: [activity],
-        supervisedActivities: [activity],
-        myMemberRequests: [],
-        enrolledActivities: [],
-        authUsers: renamedOrgRes.nextAuthUsers!,
-        members: renamedOrgRes.nextMembers!,
-        certificateApprovals: {},
-        certificateSnapshots: lockedSnapshots,
-        customCertificates: [],
-        language: 'ar',
-      });
-      expect(orgCertsAfterRename).toHaveLength(1);
-      expect(orgCertsAfterRename[0].holderName).toBe('كريم قاسمي');
-
-      // Meanwhile a NEW activity certificate issued after rename uses the new names
-      const newActivity = makeActivity({
-        id: 'act-cert-new',
-        supervisorEmail: updatedOrganizer.email,
-      });
-      const newOrgCert = issueOrganizerCertificateSnapshot({
-        activity: newActivity,
-        authUsers: renamedOrgRes.nextAuthUsers!,
-        members: renamedOrgRes.nextMembers!,
-        existingSnapshots: lockedSnapshots,
-      });
-      expect(newOrgCert.snapshot?.holderName).toBe('كريم الاسم الجديد');
-    });
-
-    it('renders CertificateModal preview, print controls, and exports PNG with proper signatures', () => {
-      const partCert: ParticipationCertificate = {
-        id: 'cert-part-ui-1',
-        certificateNumber: 'ERTH-PRT-9001',
-        holderName: 'أمينة بن عيسى',
-        role: 'member',
-        activityId: activity.id,
-        activityTitle: activity.title,
-        dateRange: activity.dateRange,
-        location: activity.location,
-        issuedDate: '2026/12/15',
-        kind: 'participation',
-        directorName: DEFAULT_CLUB_DIRECTOR_NAME,
-        supervisorName: 'كريم قاسمي',
-        verified: true,
-      };
-      const orgCert: ParticipationCertificate = {
-        ...partCert,
-        id: 'cert-org-ui-1',
-        certificateNumber: 'ERTH-ORG-9001',
-        holderName: 'كريم قاسمي',
-        role: 'supervisor',
-        kind: 'organization',
-        supervisorName: undefined,
-      };
-
-      // 1. Render preview HTML for Member Certificate (Director + Supervisor + Print + PNG Download)
-      const partHtml = renderToStaticMarkup(
-        React.createElement(CertificateModal, {
-          isOpen: true,
-          onClose: () => {},
-          language: 'ar',
-          certificate: partCert,
-        })
-      );
-      expect(partHtml).toContain('ABDELAZIZ ZERROUGUI');
-      expect(partHtml).toContain('مدير النادي');
-      expect(partHtml).toContain('كريم قاسمي');
-      expect(partHtml).toContain('مشرف النشاط');
-      expect(partHtml).toContain('أمينة بن عيسى');
-      expect(partHtml).toContain('تحميل الشهادة (PNG)');
-      expect(partHtml).toContain('طباعة الشهادة');
-
-      // 2. Render preview HTML for Organizer Certificate (Director ONLY, NO Supervisor signature)
-      const orgHtml = renderToStaticMarkup(
-        React.createElement(CertificateModal, {
-          isOpen: true,
-          onClose: () => {},
-          language: 'ar',
-          certificate: orgCert,
-        })
-      );
-      expect(orgHtml).toContain('ABDELAZIZ ZERROUGUI');
-      expect(orgHtml).toContain('مدير النادي');
-      expect(orgHtml).not.toContain('مشرف النشاط');
-      expect(orgHtml).toContain('تحميل الشهادة (PNG)');
-      expect(orgHtml).toContain('طباعة الشهادة');
-
-      // 3. Test downloadCertificatePng canvas drawing for both Participation and Organization certificates
-      const origDocument = (globalThis as { document?: unknown }).document;
-      const recordedTexts: string[] = [];
-      let downloadedFilename = '';
-      let clickedDownload = false;
-
-      const mockCtx = {
-        fillStyle: '',
-        strokeStyle: '',
-        lineWidth: 0,
-        font: '',
-        textAlign: '',
-        createLinearGradient: () => ({ addColorStop: () => {} }),
-        fillRect: () => {},
-        strokeRect: () => {},
-        beginPath: () => {},
-        moveTo: () => {},
-        lineTo: () => {},
-        stroke: () => {},
-        fillText: (text: string) => {
-          recordedTexts.push(text);
-        },
-      };
-
-      (globalThis as unknown as { document: unknown }).document = {
-        createElement: (tag: string) => {
-          if (tag === 'canvas') {
-            return {
-              width: 0,
-              height: 0,
-              getContext: () => mockCtx,
-              toDataURL: () => 'data:image/png;base64,MOCK_PNG',
-            };
-          }
-          return {
-            href: '',
-            set download(val: string) {
-              downloadedFilename = val;
-            },
-            get download() {
-              return downloadedFilename;
-            },
-            click: () => {
-              clickedDownload = true;
-            },
-          };
-        },
-        body: {
-          appendChild: () => {},
-          removeChild: () => {},
-        },
-      };
-
-      try {
-        const partOk = downloadCertificatePng(partCert, true);
-        expect(partOk).toBe(true);
-        expect(clickedDownload).toBe(true);
-        expect(downloadedFilename).toBe('erth-certificate-ERTH-PRT-9001.png');
-        expect(recordedTexts).toContain('ABDELAZIZ ZERROUGUI');
-        expect(recordedTexts).toContain('مدير النادي');
-        expect(recordedTexts).toContain('كريم قاسمي');
-        expect(recordedTexts).toContain('مشرف النشاط');
-
-        recordedTexts.length = 0;
-        clickedDownload = false;
-        const orgOk = downloadCertificatePng(orgCert, true);
-        expect(orgOk).toBe(true);
-        expect(clickedDownload).toBe(true);
-        expect(downloadedFilename).toBe('erth-certificate-ERTH-ORG-9001.png');
-        expect(recordedTexts).toContain('ABDELAZIZ ZERROUGUI');
-        expect(recordedTexts).toContain('مدير النادي');
-        expect(recordedTexts).not.toContain('مشرف النشاط');
-      } finally {
-        if (origDocument === undefined) {
-          delete (globalThis as { document?: unknown }).document;
-        } else {
-          (globalThis as { document?: unknown }).document = origDocument;
-        }
-      }
-    });
-  });
-
-  describe('4. Sandbox Isolation (عزل Sandbox عن البيانات الحقيقية)', () => {
+  describe('3. Sandbox Isolation (عزل Sandbox عن البيانات الحقيقية)', () => {
     it('keeps production state untouched when mutating dev_mock_sandbox and excludes mock data from real accounts', () => {
       const realMember = makeAuthUser({
         id: 'prod-member-1',
@@ -921,7 +504,6 @@ describe('Phase 1 Completion Audit & End-to-End Domain Suites', () => {
           activities: [realActivity],
           requests: [],
           enrolledByUser: { [realMember.id]: [realActivity.id] },
-          certificateSnapshots: {},
         },
         sandbox: {
           authUsers: SANDBOX_PERSONAS.map((p) => p.user),
@@ -929,7 +511,6 @@ describe('Phase 1 Completion Audit & End-to-End Domain Suites', () => {
           activities: createSandboxInitialActivities(),
           requests: [...MOCK_SANDBOX_REQUESTS],
           enrolledByUser: {},
-          certificateSnapshots: {},
         },
       };
 
@@ -947,28 +528,10 @@ describe('Phase 1 Completion Audit & End-to-End Domain Suites', () => {
         activities: curr.activities.map((a) => ({ ...a, participantsCount: 99 })),
         requests: curr.requests.map((r) => ({ ...r, status: 'approved' as const })),
         enrolledByUser: { 'mock-user': ['mock-act'] },
-        certificateSnapshots: {
-          'mock-cert-1': {
-            id: 'mock-cert-1',
-            certificateNumber: 'MOCK-1',
-            holderName: 'Mock Holder',
-            role: 'member',
-            activityId: 'mock-act',
-            activityTitle: { ar: 'تجريبي', en: 'Mock' },
-            dateRange: '2026/12/01',
-            location: { ar: 'تجريبي', en: 'Mock' },
-            issuedDate: '2026/12/01',
-            kind: 'participation',
-            directorName: DEFAULT_CLUB_DIRECTOR_NAME,
-            supervisorName: 'Mock Supervisor',
-            verified: true,
-          },
-        },
       }));
 
       // Active sandbox view reflects mutations
       expect(selectActiveStoreSlice(mutatedSlice).activities[0].participantsCount).toBe(99);
-      expect(Object.keys(selectActiveStoreSlice(mutatedSlice).certificateSnapshots)).toHaveLength(1);
 
       // Production slice MUST remain 100% identical
       expect(JSON.stringify(mutatedSlice.production)).toBe(prodBaselineSnapshot);
@@ -982,7 +545,6 @@ describe('Phase 1 Completion Audit & End-to-End Domain Suites', () => {
       expect(activeProd.members).toHaveLength(1);
       expect(activeProd.members[0].email).toBe('real.member@erth-test.local');
       expect(activeProd.activities[0].participantsCount).toBe(1);
-      expect(activeProd.certificateSnapshots).toEqual({});
 
       // Persistence layer never exposes isMock records into real auth users/session
       saveAuthUsers([realMember, ...SANDBOX_PERSONAS.map((p) => p.user)]);

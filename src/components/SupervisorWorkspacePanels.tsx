@@ -838,7 +838,10 @@ interface SupervisorParticipantsPanelProps {
     id: string,
     status: RequestStatus,
     reason?: string
-  ) => { ok: boolean; errorAr?: string; errorEn?: string } | void;
+  ) =>
+    | { ok: boolean; errorAr?: string; errorEn?: string }
+    | Promise<{ ok: boolean; errorAr?: string; errorEn?: string }>
+    | void;
   onRejectParticipant: (req: EnrollmentRequest) => void;
   onToggleAttendanceConfirmed?: (requestId: string) => void;
   onToggleDayCheckIn?: (requestId: string) => void;
@@ -1175,8 +1178,8 @@ export const SupervisorParticipantsPanel: React.FC<SupervisorParticipantsPanelPr
                             <motion.button
                               type="button"
                               whileTap={tactileTap}
-                              onClick={() => {
-                                const res = onUpdateRequestStatus(p.id, 'approved');
+                              onClick={async () => {
+                                const res = await onUpdateRequestStatus(p.id, 'approved');
                                 if (res && !res.ok) {
                                   showFeedback(
                                     isAr
@@ -1236,7 +1239,7 @@ export const SupervisorParticipantsPanel: React.FC<SupervisorParticipantsPanelPr
                                     ? 'تم إلغاء تأكيد الحضور.'
                                     : 'Confirmation removed.'
                                   : isAr
-                                    ? 'تم تأكيد الحضور وإتاحة الشهادة.'
+                                    ? 'تم تأكيد الحضور.'
                                     : 'Attendance confirmed.'
                               );
                             }}

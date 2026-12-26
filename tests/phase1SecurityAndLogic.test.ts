@@ -28,8 +28,7 @@ import {
   MOCK_SANDBOX_REQUESTS,
   SANDBOX_PERSONAS,
 } from '../src/data/mockSandboxData';
-import { DEFAULT_CLUB_DIRECTOR_NAME } from '../src/components/CertificateModal';
-import { AuthUser, ClubActivity, CustomCertificateRecord } from '../src/types';
+import { AuthUser, ClubActivity } from '../src/types';
 
 function createMemoryStorage(): Storage {
   const store = new Map<string, string>();
@@ -310,33 +309,7 @@ describe('Phase 1 Security & Logic Fixes', () => {
     });
   });
 
-  describe('3. Certificates & Signature Structure Invariants', () => {
-    it('enforces fixed director name and isolates supervisor signature strictly to participation certificates', () => {
-      expect(DEFAULT_CLUB_DIRECTOR_NAME).toBe('ABDELAZIZ ZERROUGUI');
-
-      const orgCert: CustomCertificateRecord = {
-        id: 'cert-org-act1',
-        certificateNumber: 'ERTH-ORG-2601',
-        holderName: 'Organizer Fixture',
-        role: 'supervisor',
-        activityId: 'act1',
-        activityTitle: { ar: 'الأمسيات الشعرية', en: 'Poetry Evenings' },
-        dateRange: '2026/12/01 - 2026/12/02',
-        location: { ar: 'قاعة النادي', en: 'Club Hall' },
-        issuedDate: '2026/12/01',
-        kind: 'organization',
-        directorName: DEFAULT_CLUB_DIRECTOR_NAME,
-        supervisorName: undefined,
-        verified: true,
-      };
-      const partCertKey = `cert-part-act1-${'member.alpha@erth-test.local'.toLowerCase()}`;
-      expect(partCertKey).toBe('cert-part-act1-member.alpha@erth-test.local');
-      expect(orgCert.supervisorName).toBeUndefined();
-      expect(orgCert.directorName).toBe('ABDELAZIZ ZERROUGUI');
-    });
-  });
-
-  describe('4. Sandbox Isolation Invariants', () => {
+  describe('3. Sandbox Isolation Invariants', () => {
     it('keeps mockSandboxData isolated from persistent real storage and uses valid activity references', () => {
       // Sandbox request matches actual activity id in INITIAL_ACTIVITIES
       const sandboxActivities = createSandboxInitialActivities();

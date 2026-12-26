@@ -1147,7 +1147,6 @@ export const DEFAULT_ROLE_PERMISSIONS: RolePermissionsMatrix = {
     canEnrollActivities: true,
     canProposeActivities: true,
     canApplyOrganizer: true,
-    canDownloadCertificates: true,
   },
   supervisor: {
     canCreateDrafts: true,
@@ -1161,6 +1160,5 @@ export const DEFAULT_ROLE_PERMISSIONS: RolePermissionsMatrix = {
     canApproveActivitiesAndEdits: true,
     canManageMembersAndRoles: true,
     canEditSiteContent: true,
-    canAccreditCertificates: true,
   },
 };

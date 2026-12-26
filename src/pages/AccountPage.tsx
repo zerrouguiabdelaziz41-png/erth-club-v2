@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
-  Award,
   Bell,
   Calendar,
   Camera,
@@ -74,12 +73,10 @@ import {
   AuthAccountStatus,
   AuthUser,
   BilingualText,
-  CertificateSnapshot,
   ClubActivity,
   ClubMemberRecord,
   ClubNotification,
   ContactSubmission,
-  CustomCertificateRecord,
   EnrollmentRequest,
   Language,
   MembershipApplication,
@@ -102,6 +99,12 @@ import {
   parseDaysFromScheduleText,
   validateActivityFormInput,
 } from '../services/activitySupabase';
+import {
+  isSafeStoragePath,
+  removeActivityImageFromStorage,
+  uploadActivityImageToStorage,
+  validateActivityImageFile,
+} from '../services/activityStorage';
 import { AvatarIllustration, ErthLogo } from '../components/ErthLogo';
 import { SafeImage } from '../components/SafeImage';
 import {
@@ -123,12 +126,6 @@ import {
   MembershipCardVisual,
   getRoleDisplayLabel,
 } from '../components/MembershipCard';
-import {
-  CertificateModal,
-  DEFAULT_CLUB_DIRECTOR_NAME,
-  ParticipationCertificate,
-  downloadCertificatePng,
-} from '../components/CertificateModal';
 const SupervisorActivitiesPanel = lazy(() =>
   import('../components/SupervisorWorkspacePanels').then((m) => ({
     default: m.SupervisorActivitiesPanel,
@@ -162,11 +159,6 @@ const AdminAnnouncementsNotificationsPanel = lazy(() =>
 const AdminApprovalsCenterPanel = lazy(() =>
   import('../components/AdminWorkspacePanels').then((m) => ({
     default: m.AdminApprovalsCenterPanel,
-  }))
-);
-const AdminCertificatesPanel = lazy(() =>
-  import('../components/AdminWorkspacePanels').then((m) => ({
-    default: m.AdminCertificatesPanel,
   }))
 );
 const AdminContentPagesPanel = lazy(() =>
@@ -208,7 +200,6 @@ const PanelLoadingFallback: React.FC<{ isAr: boolean }> = ({ isAr }) => (
   </div>
 );
 import {
-  computeEarnedCertificates,
   getMemberScopedNotifications,
   getMemberScopedRequests,
   resolveMemberScopedProfile,
@@ -227,9 +218,6 @@ interface AccountPageProps {
   notifications?: ClubNotification[];
   participantMessages?: ParticipantMessage[];
   activityReports?: ActivityReport[];
-  certificateApprovals?: Record<string, boolean>;
-  customCertificates?: CustomCertificateRecord[];
-  certificateSnapshots?: Record<string, CertificateSnapshot>;
   siteContent?: SiteContentConfig;
   siteContentDraft?: SiteContentConfig | null;
   siteContentHistory?: SiteInterfaceRevision[];
@@ -240,7 +228,10 @@ interface AccountPageProps {
     id: string,
     status: RequestStatus,
     rejectionReason?: string
-  ) => { ok: boolean; errorAr?: string; errorEn?: string } | void;
+  ) =>
+    | { ok: boolean; errorAr?: string; errorEn?: string }
+    | Promise<{ ok: boolean; errorAr?: string; errorEn?: string }>
+    | void;
   onAddActivity: (
     activity: Omit<ClubActivity, 'id' | 'participantsCount'>
   ) => void | Promise<{ ok: boolean; errorAr?: string; errorEn?: string }>;
@@ -267,14 +258,15 @@ interface AccountPageProps {
     activityId: string,
     proposedChanges: ActivityProposedChanges,
     reason?: string
-  ) => void;
+  ) => void | Promise<{ ok: boolean; errorAr?: string; errorEn?: string }>;
   onRequestDeleteActivity?: (activity: ClubActivity, reason?: string) => void;
   onDirectUpdateActivity?: (
     activityId: string,
     changes: ActivityProposedChanges
   ) => void | Promise<{ ok: boolean; errorAr?: string; errorEn?: string }>;
   onDirectDeleteActivity?: (
-    activityId: string
+    activityId: string,
+    reason?: string
   ) => void | Promise<{ ok: boolean; errorAr?: string; errorEn?: string }>;
   eligibleOrganizers?: EligibleOrganizerOption[];
   onPublishNews: (article: Omit<NewsArticle, 'id'>) => void;
@@ -297,19 +289,6 @@ interface AccountPageProps {
     updates: Partial<Pick<ClubMemberRecord, 'role' | 'status' | 'committee' | 'phone' | 'name'>>
   ) => void;
   onDeleteMember?: (memberId: string) => void;
-  onSetCertificateAccreditation?: (
-    certId: string,
-    verified: boolean,
-    meta?: {
-      targetEmail?: string;
-      targetRole?: AccountRole;
-      activityTitle?: BilingualText;
-      snapshot?: CertificateSnapshot;
-    }
-  ) => void;
-  onIssueCustomCertificate?: (
-    draft: Omit<CustomCertificateRecord, 'id' | 'certificateNumber' | 'issuedDate'>
-  ) => void;
   onUpdateSiteContent?: (next: SiteContentConfig) => void;
   onResetSiteContent?: () => { ok: boolean; errorAr?: string; errorEn?: string } | void;
   onSaveSiteDraft?: (nextDraft: SiteContentConfig) => { ok: boolean; errorAr?: string; errorEn?: string } | void;
@@ -467,9 +446,6 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   notifications = [],
   participantMessages = [],
   activityReports = [],
-  certificateApprovals = {},
-  customCertificates = [],
-  certificateSnapshots = {},
   siteContent = DEFAULT_SITE_CONTENT,
   siteContentDraft = null,
   siteContentHistory = [],
@@ -495,8 +471,6 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   onAddMember,
   onUpdateMember,
   onDeleteMember,
-  onSetCertificateAccreditation,
-  onIssueCustomCertificate,
   onUpdateSiteContent,
   onResetSiteContent,
   onSaveSiteDraft,
@@ -567,7 +541,10 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   const [actDetailedSchedule, setActDetailedSchedule] = useState('');
   const [actCapacity, setActCapacity] = useState('40');
   const [actImage, setActImage] = useState<string>('');
+  const [actImagePath, setActImagePath] = useState<string>('');
+  const [actImageFile, setActImageFile] = useState<File | null>(null);
   const [actImageError, setActImageError] = useState('');
+  const actImageObjectUrlRef = useRef<string | null>(null);
   const [actConditions, setActConditions] = useState('');
   const [actDeadline, setActDeadline] = useState('');
   const [actDetailedProgram, setActDetailedProgram] = useState('');
@@ -601,11 +578,9 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   const [msgSubject, setMsgSubject] = useState('');
   const [msgBody, setMsgBody] = useState('');
 
-  // Notifications, Certificates, & Rejection Reason states
+  // Notifications & Rejection Reason states
   const [notifCategoryFilter, setNotifCategoryFilter] = useState<'all' | NotificationCategory>('all');
   const [notifReadFilter, setNotifReadFilter] = useState<'all' | 'unread' | 'read'>('all');
-  const [activeCertificate, setActiveCertificate] = useState<ParticipationCertificate | null>(null);
-  const [certAutoPrint, setCertAutoPrint] = useState(false);
   const [rejectTargetReq, setRejectTargetReq] = useState<EnrollmentRequest | null>(null);
   const [rejectReasonInput, setRejectReasonInput] = useState('');
 
@@ -756,7 +731,6 @@ export const AccountPage: React.FC<AccountPageProps> = ({
           { id: 'profile', ar: 'ملفي الشخصي', en: 'My Profile', icon: User },
           { id: 'activities', ar: 'أنشطتي', en: 'My Activities', icon: Calendar },
           { id: 'requests', ar: 'طلباتي', en: 'My Requests', icon: ClipboardList },
-          { id: 'certificates', ar: 'شهاداتي', en: 'My Certificates', icon: Award },
           { id: 'notifications', ar: 'الإشعارات', en: 'Notifications', icon: Bell },
           { id: 'settings', ar: 'الإعدادات', en: 'Settings', icon: Settings },
         ]
@@ -767,7 +741,6 @@ export const AccountPage: React.FC<AccountPageProps> = ({
             { id: 'participants', ar: 'المشاركون', en: 'Participants', icon: Users },
             { id: 'requests', ar: 'الطلبات', en: 'Requests', icon: ClipboardList },
             { id: 'reports', ar: 'تقرير النشاط', en: 'Activity Reports', icon: FileCheck2 },
-            { id: 'certificates', ar: 'شهادات المشاركة', en: 'Certificates', icon: Award },
             { id: 'notifications', ar: 'الإشعارات', en: 'Notifications', icon: Bell },
             { id: 'news', ar: 'الإعلانات', en: 'Announcements', icon: Megaphone },
             { id: 'settings', ar: 'إعدادات الحساب', en: 'Account Settings', icon: Settings },
@@ -779,7 +752,6 @@ export const AccountPage: React.FC<AccountPageProps> = ({
             { id: 'members', ar: 'الأعضاء والمنظّمون', en: 'Members & Organizers', icon: Users },
             { id: 'activities', ar: 'الأنشطة والتعيين', en: 'Activities & Assign', icon: Calendar },
             { id: 'content', ar: 'إدارة واجهة الموقع', en: 'Site Interface', icon: Globe },
-            { id: 'certificates', ar: 'اعتماد الشهادات', en: 'Certificates', icon: Award },
             { id: 'news', ar: 'الإعلانات والإشعارات', en: 'News & Notifications', icon: Megaphone },
             { id: 'permissions', ar: 'الأدوار والصلاحيات', en: 'Roles & Permissions', icon: Shield },
             { id: 'settings', ar: 'إعدادات الحساب', en: 'Account Settings', icon: Settings },
@@ -905,10 +877,17 @@ export const AccountPage: React.FC<AccountPageProps> = ({
     );
   };
 
-  const handleConfirmRejectRequest = (e: React.FormEvent) => {
+  const handleConfirmRejectRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rejectTargetReq) return;
-    onUpdateRequestStatus(rejectTargetReq.id, 'rejected', rejectReasonInput);
+    const res = await onUpdateRequestStatus(rejectTargetReq.id, 'rejected', rejectReasonInput);
+    if (res && !res.ok) {
+      showFeedback(
+        (isAr ? res.errorAr : res.errorEn) ||
+          (isAr ? 'تعذر رفض الطلب في قاعدة البيانات.' : 'Could not decline request.')
+      );
+      return;
+    }
     setRejectTargetReq(null);
     setRejectReasonInput('');
     showFeedback(
@@ -1016,38 +995,44 @@ export const AccountPage: React.FC<AccountPageProps> = ({
     );
   };
 
+  const revokeActImagePreviewUrl = () => {
+    if (actImageObjectUrlRef.current) {
+      URL.revokeObjectURL(actImageObjectUrlRef.current);
+      actImageObjectUrlRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (actImageObjectUrlRef.current) {
+        URL.revokeObjectURL(actImageObjectUrlRef.current);
+        actImageObjectUrlRef.current = null;
+      }
+    };
+  }, []);
+
   const handleActivityImageSelect = (file: File | undefined | null) => {
     if (!file) return;
-    const allowedTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
-    if (!allowedTypes.includes(file.type)) {
-      setActImageError(
-        isAr
-          ? 'يرجى اختيار صورة بصيغة PNG أو JPG أو WebP فقط.'
-          : 'Please upload a PNG, JPG, or WebP image only.'
-      );
-      if (activityImageInputRef.current) activityImageInputRef.current.value = '';
-      return;
-    }
-    if (file.size > 2 * 1024 * 1024) {
-      setActImageError(
-        isAr ? 'الحد الأقصى لحجم صورة النشاط هو 2MB.' : 'Maximum allowed activity image size is 2MB.'
-      );
+    const check = validateActivityImageFile(file, isAr);
+    if (!check.valid) {
+      setActImageError(check.error || (isAr ? 'ملف صورة غير صالح.' : 'Invalid image file.'));
       if (activityImageInputRef.current) activityImageInputRef.current.value = '';
       return;
     }
     setActImageError('');
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setActImage(reader.result);
-      }
-      if (activityImageInputRef.current) activityImageInputRef.current.value = '';
-    };
-    reader.readAsDataURL(file);
+    revokeActImagePreviewUrl();
+    const previewUrl = URL.createObjectURL(file);
+    actImageObjectUrlRef.current = previewUrl;
+    setActImageFile(file);
+    setActImage(previewUrl);
+    if (activityImageInputRef.current) activityImageInputRef.current.value = '';
   };
 
   const handleRemoveActivityImage = () => {
+    revokeActImagePreviewUrl();
+    setActImageFile(null);
     setActImage('');
+    setActImagePath('');
     setActImageError('');
     if (activityImageInputRef.current) activityImageInputRef.current.value = '';
   };
@@ -1100,7 +1085,10 @@ export const AccountPage: React.FC<AccountPageProps> = ({
     setActDetailedSchedule('');
     setActTime('10:00');
     setActCapacity('40');
+    revokeActImagePreviewUrl();
+    setActImageFile(null);
     setActImage('');
+    setActImagePath('');
     setActImageError('');
     if (activityImageInputRef.current) activityImageInputRef.current.value = '';
     setActConditions('');
@@ -1166,7 +1154,10 @@ export const AccountPage: React.FC<AccountPageProps> = ({
     );
     setActTime(act.scheduleTime || (timeMatch ? timeMatch[1].padStart(5, '0') : '10:00'));
     setActCapacity(String(act.capacity));
+    revokeActImagePreviewUrl();
+    setActImageFile(null);
     setActImage(act.image || '');
+    setActImagePath(act.imagePath && isSafeStoragePath(act.imagePath) ? act.imagePath : '');
     setActImageError('');
     if (activityImageInputRef.current) activityImageInputRef.current.value = '';
     setActConditions(act.conditions ? (isAr ? act.conditions.ar : act.conditions.en) : '');
@@ -1195,11 +1186,11 @@ export const AccountPage: React.FC<AccountPageProps> = ({
       deleteTargetActivity.publicationStatus === 'rejected';
 
     if ((activeRole === 'admin' || isDraftOrDeclined) && onDirectDeleteActivity) {
-      const res = await onDirectDeleteActivity(deleteTargetActivity.id);
+      const res = await onDirectDeleteActivity(deleteTargetActivity.id, deleteReason);
       if (res && !res.ok) {
         showFeedback(
           (isAr ? res.errorAr : res.errorEn) ||
-            (isAr ? 'تعذر حذف النشاط.' : 'Could not delete activity.')
+            (isAr ? 'تعذر أرشفة النشاط.' : 'Could not archive activity.')
         );
         setDeleteTargetActivity(null);
         setDeleteReason('');
@@ -1207,8 +1198,8 @@ export const AccountPage: React.FC<AccountPageProps> = ({
       }
       showFeedback(
         isAr
-          ? `تم حذف "${deleteTargetActivity.title.ar}" بنجاح.`
-          : `Activity "${deleteTargetActivity.title.en}" deleted.`
+          ? `تمت أرشفة "${deleteTargetActivity.title.ar}" بنجاح.`
+          : `Activity "${deleteTargetActivity.title.en}" archived.`
       );
     } else if (onRequestDeleteActivity) {
       onRequestDeleteActivity(deleteTargetActivity, deleteReason);
@@ -1327,7 +1318,42 @@ export const AccountPage: React.FC<AccountPageProps> = ({
       const resolvedOrganizerId = currentUser?.id || null;
 
       setIsSubmittingActivity(true);
+      let newlyUploadedPath: string | undefined;
       try {
+        let finalImage = resolvedImage;
+        let finalImagePath: string | undefined = actImagePath || undefined;
+        const previousStoragePath =
+          modalMode === 'edit-activity' &&
+          editingActivity?.imagePath &&
+          isSafeStoragePath(editingActivity.imagePath)
+            ? editingActivity.imagePath
+            : undefined;
+
+        // Upload newly picked image to Supabase Storage (never persist Base64 in Postgres).
+        if (actImageFile) {
+          if (!isSandboxMode && currentUser?.id) {
+            const uploadRes = await uploadActivityImageToStorage(actImageFile, currentUser.id);
+            if (!uploadRes.ok || !uploadRes.path) {
+              setActFormError(
+                (isAr ? uploadRes.errorAr : uploadRes.errorEn) ||
+                  (isAr
+                    ? 'تعذر رفع صورة النشاط إلى Supabase Storage.'
+                    : 'Could not upload activity image to Supabase Storage.')
+              );
+              return;
+            }
+            newlyUploadedPath = uploadRes.path;
+            finalImagePath = uploadRes.path;
+            finalImage = uploadRes.publicUrl || uploadRes.path;
+          } else {
+            finalImage = resolvedImage;
+            finalImagePath = undefined;
+          }
+        } else if (!actImage) {
+          finalImage = '';
+          finalImagePath = '';
+        }
+
         if (modalMode === 'activity') {
           const pubStatus: ActivityPublicationStatus =
             activeRole === 'supervisor' ? actPubStatusChoice : 'published';
@@ -1352,7 +1378,8 @@ export const AccountPage: React.FC<AccountPageProps> = ({
             supervisor: { ar: resolvedSupervisorName, en: resolvedSupervisorName },
             supervisorEmail: resolvedSupervisorEmail,
             capacity: cleanCapacity,
-            image: resolvedImage,
+            image: finalImage,
+            imagePath: finalImagePath || undefined,
             location: { ar: actLocation.trim(), en: actLocation.trim() },
             conditions: cleanConditions ? { ar: cleanConditions, en: cleanConditions } : undefined,
             registrationDeadline: cleanDeadline,
@@ -1365,6 +1392,10 @@ export const AccountPage: React.FC<AccountPageProps> = ({
             publicationStatus: pubStatus,
           });
           if (res && !res.ok) {
+            // Roll back newly uploaded orphan object when DB insert fails.
+            if (newlyUploadedPath) {
+              await removeActivityImageFromStorage(newlyUploadedPath);
+            }
             setActFormError(
               (isAr ? res.errorAr : res.errorEn) ||
                 (isAr ? 'تعذر حفظ النشاط في قاعدة البيانات.' : 'Could not save activity.')
@@ -1410,7 +1441,8 @@ export const AccountPage: React.FC<AccountPageProps> = ({
             ageGroup,
             location: { ar: actLocation.trim(), en: actLocation.trim() },
             capacity: cleanCapacity,
-            image: resolvedImage,
+            image: finalImage,
+            imagePath: finalImagePath,
             conditions: cleanConditions ? { ar: cleanConditions, en: cleanConditions } : undefined,
             registrationDeadline: cleanDeadline,
             detailedProgram: cleanProgram ? { ar: cleanProgram, en: cleanProgram } : undefined,
@@ -1427,11 +1459,23 @@ export const AccountPage: React.FC<AccountPageProps> = ({
           if ((activeRole === 'admin' || isDraftOrDeclined) && onDirectUpdateActivity) {
             const res = await onDirectUpdateActivity(editingActivity.id, proposedChanges);
             if (res && !res.ok) {
+              // Roll back newly uploaded orphan object when DB update fails.
+              if (newlyUploadedPath) {
+                await removeActivityImageFromStorage(newlyUploadedPath);
+              }
               setActFormError(
                 (isAr ? res.errorAr : res.errorEn) ||
                   (isAr ? 'تعذر تحديث النشاط في قاعدة البيانات.' : 'Could not update activity.')
               );
               return;
+            }
+            // Only remove the old Storage object AFTER the DB update succeeds.
+            if (
+              !isSandboxMode &&
+              previousStoragePath &&
+              previousStoragePath !== (finalImagePath || '')
+            ) {
+              await removeActivityImageFromStorage(previousStoragePath);
             }
             showFeedback(
               isDraftOrDeclined && activeRole === 'supervisor'
@@ -1443,14 +1487,29 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                   : 'Activity updated and saved successfully.'
             );
           } else if (onRequestEditActivity) {
-            onRequestEditActivity(editingActivity.id, proposedChanges, actEditReason);
+            const res = await onRequestEditActivity(
+              editingActivity.id,
+              proposedChanges,
+              actEditReason
+            );
+            if (res && !res.ok) {
+              setActFormError(
+                (isAr ? res.errorAr : res.errorEn) ||
+                  (isAr
+                    ? 'تعذر إرسال تعديل النشاط للمراجعة.'
+                    : 'Could not submit activity edit for review.')
+              );
+              return;
+            }
             showFeedback(
               isAr
-                ? 'تم إرسال طلب تعديل النشاط إلى مدير الموقع؛ يبقى النشاط المنشور كما هو حتى تتم الموافقة.'
-                : 'Edit request submitted to Site Manager; the published activity stays unchanged until approved.'
+                ? 'تم إرسال التعديل للمراجعة — بانتظار موافقة المدير.'
+                : 'Edit submitted for review — awaiting manager approval.'
             );
           }
         }
+        revokeActImagePreviewUrl();
+        setActImageFile(null);
       } finally {
         setIsSubmittingActivity(false);
       }
@@ -1671,45 +1730,6 @@ export const AccountPage: React.FC<AccountPageProps> = ({
       { id: 'membership_renewal' as const, ar: 'تنبيهات تجديد العضوية', en: 'Membership Renewal' },
     ];
   }, [activeRole]);
-
-  // Participation & Organization Certificates (Member + Supervisor ONLY, verified strictly from confirmed attendance / accredited snapshots)
-  const earnedCertificates = useMemo<ParticipationCertificate[]>(
-    () =>
-      computeEarnedCertificates({
-        activeRole,
-        currentUser,
-        effectiveEmail,
-        effectiveFullName,
-        effectiveJoinedDate,
-        activities,
-        supervisedActivities,
-        myMemberRequests,
-        enrolledActivities,
-        authUsers,
-        members,
-        certificateApprovals,
-        certificateSnapshots,
-        customCertificates,
-        language,
-      }),
-    [
-      activeRole,
-      activities,
-      supervisedActivities,
-      enrolledActivities,
-      myMemberRequests,
-      currentUser,
-      effectiveEmail,
-      effectiveFullName,
-      effectiveJoinedDate,
-      authUsers,
-      members,
-      certificateApprovals,
-      certificateSnapshots,
-      customCertificates,
-      language,
-    ]
-  );
 
   const supervisorCheckedInCount = useMemo(
     () => supervisorEnrollmentRequests.filter((r) => r.checkedInToday).length,
@@ -2471,8 +2491,8 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                             </h2>
                             <p className="text-xs sm:text-sm text-sky-100/75 leading-relaxed">
                               {isAr
-                                ? 'بوابتك الرقمية لمتابعة أنشطتك، طلباتك، شهاداتك الرسمية، وإشعارات نادي إرث.'
-                                : 'Your personal digital hub for Erth Club activities, requests, certificates, and notifications.'}
+                                ? 'بوابتك الرقمية لمتابعة أنشطتك، طلباتك، وإشعارات نادي إرث.'
+                                : 'Your personal digital hub for Erth Club activities, requests, and notifications.'}
                             </p>
                           </div>
                         </div>
@@ -2525,8 +2545,8 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                     </div>
                   </div>
 
-                  {/* 5 Real-Data Member KPI Cards */}
-                  <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3.5">
+                  {/* 4 Real-Data Member KPI Cards */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
                     {[
                       {
                         id: 'enrolled',
@@ -2551,15 +2571,6 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                           setMemberActivityTab('available');
                           setSidebarTab('activities');
                         },
-                      },
-                      {
-                        id: 'certificates',
-                        label: isAr ? 'الشهادات المحصل عليها' : 'Earned Certificates',
-                        value: earnedCertificates.length,
-                        icon: Award,
-                        accent: 'text-[#fb923c]',
-                        iconBg: 'bg-[#f97316]/15 border-[#fb923c]/30',
-                        onClick: () => setSidebarTab('certificates'),
                       },
                       {
                         id: 'pending',
@@ -2802,7 +2813,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                         <h3 className="font-display font-bold text-sm text-white">
                           {isAr ? 'اختصارات سريعة' : 'Quick Shortcuts'}
                         </h3>
-                        <div className="grid grid-cols-2 gap-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                           <button
                             type="button"
                             onClick={() => setSidebarTab('profile')}
@@ -2810,15 +2821,6 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                           >
                             <User className="w-4 h-4 text-[#fb923c] shrink-0" />
                             <span>{isAr ? 'ملفي والبطاقة' : 'Profile & Card'}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => setSidebarTab('certificates')}
-                            className="p-3 rounded-xl erth-member-card-inner text-start flex items-center gap-2.5 text-xs font-bold text-white cursor-pointer"
-                          >
-                            <Award className="w-4 h-4 text-[#38bdf8] shrink-0" />
-                            <span>{isAr ? 'شهاداتي' : 'Certificates'}</span>
                           </button>
 
                           <button
@@ -2944,28 +2946,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
             </Suspense>
           )}
 
-          {/* VIEW 6: ADMIN CERTIFICATES ACCREDITATION */}
-          {sidebarTab === 'certificates' && activeRole === 'admin' && (
-            <Suspense fallback={<PanelLoadingFallback isAr={isAr} />}>
-            <AdminCertificatesPanel
-              language={language}
-              members={members}
-              activities={activities}
-              requests={requests}
-              certificateApprovals={certificateApprovals}
-              customCertificates={customCertificates}
-              onSetCertificateAccreditation={onSetCertificateAccreditation}
-              onIssueCustomCertificate={onIssueCustomCertificate}
-              onPreviewCertificate={(cert, autoPrint) => {
-                setCertAutoPrint(Boolean(autoPrint));
-                setActiveCertificate(cert);
-              }}
-              showFeedback={showFeedback}
-            />
-            </Suspense>
-          )}
-
-          {/* VIEW 7: SUPERVISOR ACTIVITY REPORT FORM & ARCHIVE */}
+          {/* VIEW 6: SUPERVISOR ACTIVITY REPORT FORM & ARCHIVE */}
           {sidebarTab === 'reports' && activeRole === 'supervisor' && (
             <Suspense fallback={<PanelLoadingFallback isAr={isAr} />}>
             <SupervisorReportsPanel
@@ -3914,8 +3895,8 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                               <motion.button
                                 type="button"
                                 whileTap={tactileTap}
-                                onClick={() => {
-                                  const res = onUpdateRequestStatus(req.id, 'approved');
+                                onClick={async () => {
+                                  const res = await onUpdateRequestStatus(req.id, 'approved');
                                   if (res && !res.ok) {
                                     showFeedback(
                                       isAr
@@ -3935,8 +3916,8 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                                           : 'Activity edit approved and applied.'
                                         : reqType === 'delete_activity'
                                           ? isAr
-                                            ? 'تمت الموافقة على الحذف وإزالة النشاط.'
-                                            : 'Activity deletion approved.'
+                                            ? 'تمت الموافقة على الأرشفة وإخفاء النشاط.'
+                                            : 'Activity archive approved.'
                                           : isAr
                                             ? 'تم قبول طلب المشارك بنجاح.'
                                             : 'Participant request approved.'
@@ -4579,231 +4560,6 @@ export const AccountPage: React.FC<AccountPageProps> = ({
                   showFeedback={showFeedback}
                 />
                 </Suspense>
-              )}
-            </div>
-          )}
-
-          {sidebarTab === 'certificates' && activeRole !== 'admin' && (
-            <div
-              className={`rounded-2xl p-6 space-y-5 ${
-                isMemberPortal ? 'erth-member-surface' : 'erth-glass'
-              }`}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h3
-                    className={`font-display font-bold text-lg flex items-center gap-2 ${
-                      isMemberPortal ? 'text-white' : 'text-[#08203a] dark:text-white'
-                    }`}
-                  >
-                    <Award className="w-5 h-5 text-[#fb923c]" />
-                    <span>
-                      {activeRole === 'member'
-                        ? isAr
-                          ? 'شهاداتي'
-                          : 'My Certificates'
-                        : isAr
-                          ? 'شهادات المشاركة والتكريم'
-                          : 'Participation Certificates'}
-                    </span>
-                  </h3>
-                  <p
-                    className={`text-xs mt-0.5 ${
-                      isMemberPortal ? 'text-sky-100/75' : 'text-slate-500 dark:text-sky-100/70'
-                    }`}
-                  >
-                    {activeRole === 'supervisor'
-                      ? isAr
-                        ? 'شهادات الإشراف والتنظيم للأنشطة المشرف عليها وشهادات مشاركتك المعتمدة.'
-                        : 'Activity organization & supervision certificates along with your participation awards.'
-                      : isAr
-                        ? 'استعرض، اطبع، أو حمّل شهادات مشاركتك الرسمية في أنشطة نادي إرث.'
-                        : 'View, print, or download your official Erth Club participation certificates.'}
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2 text-xs font-bold tabular-nums">
-                  <span
-                    className={
-                      isMemberPortal ? 'text-emerald-300' : 'text-emerald-600 dark:text-emerald-300'
-                    }
-                  >
-                    {isAr
-                      ? `المعتمدة: ${earnedCertificates.filter((c) => c.verified).length}`
-                      : `Verified: ${earnedCertificates.filter((c) => c.verified).length}`}
-                  </span>
-                </div>
-              </div>
-
-              {earnedCertificates.length === 0 ? (
-                <div
-                  className={`py-12 rounded-xl border border-dashed text-center space-y-3 px-4 ${
-                    isMemberPortal
-                      ? 'border-sky-300/25'
-                      : 'border-sky-900/20 dark:border-sky-300/25'
-                  }`}
-                >
-                  <Award className="w-10 h-10 text-[#fb923c] mx-auto opacity-85" />
-                  <p
-                    className={`text-sm ${
-                      isMemberPortal ? 'text-sky-100/80' : 'text-slate-500 dark:text-sky-100/75'
-                    }`}
-                  >
-                    {isAr
-                      ? 'لا توجد شهادات مشاركة صادرة بعد. سجّل في أحد أنشطة النادي وتابع تأكيد حضورك لإصدار شهادتك.'
-                      : 'No certificates issued yet. Enroll in a club activity and get your attendance confirmed to earn your certificate.'}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setSidebarTab('activities')}
-                    className="px-5 py-2 rounded-xl bg-gradient-to-l from-[#f97316] to-[#ea580c] text-white text-xs font-bold cursor-pointer"
-                  >
-                    {isAr ? 'استعراض الأنشطة' : 'Browse Activities'}
-                  </button>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {earnedCertificates.map((cert) => (
-                    <div
-                      key={cert.id}
-                      className={`rounded-xl p-4 flex flex-col justify-between gap-3 ${
-                        isMemberPortal ? 'erth-member-card-inner' : 'erth-glass-subtle'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="space-y-1 min-w-0">
-                          <div
-                            className={`text-[11px] font-bold ${
-                              isMemberPortal ? 'text-[#38bdf8]' : 'text-[#0284c7] dark:text-[#38bdf8]'
-                            }`}
-                          >
-                            {cert.kind === 'organization'
-                              ? isAr
-                                ? 'شهادة إشراف وتنظيم'
-                                : 'Organization Certificate'
-                              : isAr
-                                ? 'شهادة مشاركة'
-                                : 'Participation Certificate'}
-                          </div>
-                          <div
-                            className={`font-bold text-sm line-clamp-1 ${
-                              isMemberPortal ? 'text-white' : 'text-[#08203a] dark:text-white'
-                            }`}
-                          >
-                            {isAr ? cert.activityTitle.ar : cert.activityTitle.en}
-                          </div>
-                          <div
-                            className={`text-[11px] font-mono tabular-nums ${
-                              isMemberPortal ? 'text-sky-100/70' : 'text-slate-500 dark:text-sky-100/65'
-                            }`}
-                          >
-                            {cert.certificateNumber} · {cert.issuedDate}
-                          </div>
-                        </div>
-
-                        <span
-                          className={`text-[11px] font-bold shrink-0 inline-flex items-center gap-1 ${
-                            cert.verified
-                              ? isMemberPortal
-                                ? 'text-emerald-300'
-                                : 'text-emerald-600 dark:text-emerald-300'
-                              : isMemberPortal
-                                ? 'text-amber-300'
-                                : 'text-amber-600 dark:text-amber-300'
-                          }`}
-                        >
-                          {cert.verified ? (
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                          ) : (
-                            <Clock className="w-3.5 h-3.5" />
-                          )}
-                          <span>
-                            {cert.verified
-                              ? isAr
-                                ? 'معتمدة'
-                                : 'Verified'
-                              : isAr
-                                ? 'بانتظار التأكيد'
-                                : 'Pending'}
-                          </span>
-                        </span>
-                      </div>
-
-                      <div
-                        className={`space-y-2.5 pt-2 border-t ${
-                          isMemberPortal
-                            ? 'border-sky-300/18'
-                            : 'border-sky-900/10 dark:border-sky-300/15'
-                        }`}
-                      >
-                        <div
-                          className={`text-[11px] truncate ${
-                            isMemberPortal ? 'text-sky-100/70' : 'text-slate-500 dark:text-sky-100/70'
-                          }`}
-                        >
-                          {isAr ? cert.location.ar : cert.location.en}
-                        </div>
-
-                        <div className="grid grid-cols-3 gap-2">
-                          <motion.button
-                            type="button"
-                            whileTap={tactileTap}
-                            onClick={() => {
-                              setCertAutoPrint(false);
-                              setActiveCertificate(cert);
-                            }}
-                            className={`py-1.5 px-2 rounded-lg border text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer ${
-                              isMemberPortal
-                                ? 'border-sky-300/25 bg-[#021124]/65 hover:border-[#38bdf8] text-white'
-                                : 'border-sky-900/15 dark:border-sky-300/25 bg-white/70 dark:bg-white/5 hover:border-[#38bdf8] text-[#08203a] dark:text-white'
-                            }`}
-                          >
-                            <Eye className="w-3.5 h-3.5 text-[#38bdf8]" />
-                            <span>{isAr ? 'معاينة' : 'Preview'}</span>
-                          </motion.button>
-
-                          <motion.button
-                            type="button"
-                            whileTap={tactileTap}
-                            onClick={() => {
-                              const ok = downloadCertificatePng(cert, isAr);
-                              showFeedback(
-                                ok
-                                  ? isAr
-                                    ? 'تم تحميل الشهادة بصيغة PNG بنجاح.'
-                                    : 'Certificate PNG downloaded.'
-                                  : isAr
-                                    ? 'تعذر تحميل الشهادة حالياً.'
-                                    : 'Unable to download certificate.'
-                              );
-                            }}
-                            className="py-1.5 px-2 rounded-lg bg-gradient-to-l from-[#f97316] to-[#ea580c] hover:from-[#fb923c] hover:to-[#f97316] text-white text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer shadow-sm"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>{isAr ? 'تحميل' : 'Download'}</span>
-                          </motion.button>
-
-                          <motion.button
-                            type="button"
-                            whileTap={tactileTap}
-                            onClick={() => {
-                              setCertAutoPrint(true);
-                              setActiveCertificate(cert);
-                            }}
-                            className={`py-1.5 px-2 rounded-lg border text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
-                              isMemberPortal
-                                ? 'border-sky-300/30 bg-[#041d3c]/80 hover:border-[#38bdf8] text-[#38bdf8]'
-                                : 'border-[#38bdf8]/40 bg-sky-500/10 hover:bg-[#0284c7] hover:text-white text-[#0284c7] dark:text-[#38bdf8]'
-                            }`}
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                            <span>{isAr ? 'طباعة' : 'Print'}</span>
-                          </motion.button>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
               )}
             </div>
           )}
@@ -7472,19 +7228,6 @@ export const AccountPage: React.FC<AccountPageProps> = ({
           </div>
         </form>
       </GlassModal>
-
-      {/* Printable & Downloadable Certificate Modal */}
-      <CertificateModal
-        isOpen={Boolean(activeCertificate)}
-        onClose={() => {
-          setActiveCertificate(null);
-          setCertAutoPrint(false);
-        }}
-        language={language}
-        certificate={activeCertificate}
-        autoPrint={certAutoPrint}
-        onAutoPrintHandled={() => setCertAutoPrint(false)}
-      />
     </div>
   );
 };

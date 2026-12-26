@@ -24,7 +24,6 @@ export type PermissionAction =
   | 'member:enroll_activities'
   | 'member:propose_activities'
   | 'member:apply_organizer'
-  | 'member:download_certificates'
   | 'organizer:create_drafts'
   | 'organizer:submit_activities'
   | 'organizer:manage_participants'
@@ -34,8 +33,7 @@ export type PermissionAction =
   | 'admin:review_membership_applications'
   | 'admin:approve_activities_and_edits'
   | 'admin:manage_members_and_roles'
-  | 'admin:edit_site_content'
-  | 'admin:accredit_certificates';
+  | 'admin:edit_site_content';
 
 export function toCanonicalRole(role: AccountRole | RbacRole | null | undefined): RbacRole | null {
   if (!role) return null;
@@ -134,8 +132,6 @@ export function hasPermission(
       return (role === 'member' || role === 'organizer' || role === 'admin') && matrix.member.canProposeActivities;
     case 'member:apply_organizer':
       return role === 'member' && matrix.member.canApplyOrganizer;
-    case 'member:download_certificates':
-      return (role === 'member' || role === 'organizer' || role === 'admin') && matrix.member.canDownloadCertificates;
 
     case 'organizer:create_drafts':
       return (role === 'organizer' || role === 'admin') && matrix.supervisor.canCreateDrafts;
@@ -158,8 +154,6 @@ export function hasPermission(
       return role === 'admin' && matrix.admin.canManageMembersAndRoles;
     case 'admin:edit_site_content':
       return role === 'admin' && matrix.admin.canEditSiteContent;
-    case 'admin:accredit_certificates':
-      return role === 'admin' && matrix.admin.canAccreditCertificates;
 
     default:
       return false;

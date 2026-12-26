@@ -1096,8 +1096,8 @@ export const ActivitiesPage: React.FC<ActivitiesPageProps> = ({
           </div>
           <p className="text-sm text-slate-600 dark:text-sky-50/85 leading-relaxed">
             {isAr
-              ? 'تُستخدم بيانات التسجيل في النشاط للتواصل مع المشاركين وتنظيم الحضور وإصدار الشهادات. يلتزم المشارك بحضور الجلسات وفق المواعيد المحددة واحترام آداب الحوار والعمل الجماعي.'
-              : 'Registration information is used to coordinate attendance, communicate updates, and issue participation certificates. Participants agree to attend scheduled sessions and uphold respectful conduct.'}
+              ? 'تُستخدم بيانات التسجيل في النشاط للتواصل مع المشاركين وتنظيم الحضور. يلتزم المشارك بحضور الجلسات وفق المواعيد المحددة واحترام آداب الحوار والعمل الجماعي.'
+              : 'Registration information is used to coordinate attendance and communicate updates. Participants agree to attend scheduled sessions and uphold respectful conduct.'}
           </p>
           <div className="mt-5 flex justify-end">
             <motion.button

@@ -10,6 +10,12 @@ import {
 } from '../types';
 import { getSupabaseClient } from './supabaseClient';
 import { canManageActivity, canMutateActivityDirect, hasPermission } from './rbac';
+import {
+  isBase64DataUrl,
+  isSafeActivityImageRefForWrite,
+  isSafeStoragePath,
+  resolveActivityImageUrl,
+} from './activityStorage';
 
 /**
  * Erth Club — Supabase Activities Synchronization & Validation Layer
@@ -23,10 +29,16 @@ import { canManageActivity, canMutateActivityDirect, hasPermission } from './rba
  *   - Structured JSONB column: `description` — holds the synchronized
  *     bilingual domain metadata matching existing database rows.
  *
- * SECURITY RULES:
- *   - NEVER includes `participants_count` in INSERT or UPDATE payloads.
- *   - Organizers cannot publish directly or reassign `organizer_id`.
- *   - Preserves existing RLS and column-level GRANT enforcement.
+ * SECURITY & RPC RULES:
+ *   - ALL writes go through server-side Supabase RPC functions:
+ *       * `save_activity(p_activity_id, p_payload, p_submit_for_review)`
+ *       * `archive_activity(p_activity_id, p_reason)`
+ *       * `review_activity_publication(p_activity_id, p_approved, p_review_note)`
+ *       * `assign_activity_organizer(p_activity_id, p_organizer_id, p_organizer_name, p_organizer_email)`
+ *   - NEVER performs direct INSERT, UPDATE, or DELETE on `public.activities`.
+ *   - NEVER includes `participants_count` in write payloads.
+ *   - NEVER deletes Storage images when archiving an activity.
+ *   - Hides rows with `archived_at` populated from returned lists.
  *   - Returns clear Arabic and English error messages on failure.
  */
 
@@ -590,7 +602,8 @@ export function mapActivityRowToDomain(row: ActivityDbRow): ClubActivity {
     supervisorEmail: meta.supervisorEmail?.trim() || undefined,
     participantsCount: Math.max(0, Number(row.participants_count) || 0),
     capacity: Math.max(1, Number(row.capacity) || 40),
-    image: row.cover_image_url || '',
+    image: resolveActivityImageUrl(row.cover_image_url),
+    imagePath: isSafeStoragePath(row.cover_image_url) ? row.cover_image_url!.trim() : undefined,
     gallery: Array.isArray(meta.gallery) && meta.gallery.length > 0 ? meta.gallery : undefined,
     iconName: (meta.iconName as ClubActivity['iconName']) || undefined,
     location,
@@ -668,12 +681,21 @@ function buildWritePayload(
     rejectionReason: activity.rejectionReason ?? null,
   };
 
+  const storedCoverRef =
+    activity.imagePath && isSafeStoragePath(activity.imagePath)
+      ? activity.imagePath.trim()
+      : activity.image && isSafeStoragePath(activity.image)
+        ? activity.image.trim()
+        : activity.image && !isBase64DataUrl(activity.image)
+          ? activity.image.trim()
+          : null;
+
   const payload: Record<string, unknown> = {
     title: activity.title.ar || activity.title.en,
     summary: (activity.description.ar || activity.description.en || '').slice(0, 300),
     description: descriptionJson,
     category: activity.category,
-    cover_image_url: activity.image || null,
+    cover_image_url: storedCoverRef,
     status: pubStatus,
     capacity: Math.max(1, Math.round(Number(activity.capacity) || 40)),
     starts_at: toTimestampStartOfDay(startDate, activity.scheduleTime),
@@ -689,6 +711,246 @@ function buildWritePayload(
   }
 
   return payload;
+}
+
+/**
+ * Pure, directly unit-testable builder for CREATE payloads.
+ * - Rejects Base64 `data:` strings and unsafe image refs.
+ * - ALWAYS derives `organizer_id`, `supervisor`, and `supervisorEmail` strictly
+ *   from `actingActor` (even when caller supplies spoofed fields as Admin or Organizer).
+ * - STRICTLY omits `participants_count`.
+ */
+export function buildCreateActivityPayload(
+  draft: Omit<ClubActivity, 'id' | 'participantsCount'>,
+  actingActor: AuthUser
+):
+  | { ok: true; payload: Record<string, unknown>; pubStatus: ActivityPublicationStatus }
+  | { ok: false; errorAr: string; errorEn: string } {
+  const coverCandidate = draft.imagePath || draft.image || '';
+  if (isBase64DataUrl(coverCandidate) || isBase64DataUrl(draft.image)) {
+    return {
+      ok: false,
+      errorAr:
+        'لا يُسمح بحفظ صور Base64 داخل قاعدة البيانات. يرجى رفع الصورة إلى Supabase Storage.',
+      errorEn:
+        'Base64 data URLs cannot be stored in the activity database. Upload the image to Supabase Storage.',
+    };
+  }
+  if (!isSafeActivityImageRefForWrite(coverCandidate)) {
+    return {
+      ok: false,
+      errorAr: 'مسار أو رابط صورة النشاط غير صالح.',
+      errorEn: 'Invalid activity image path or URL.',
+    };
+  }
+
+  const isAdmin = hasPermission(actingActor, 'admin:approve_activities_and_edits');
+  const pubStatus: ActivityPublicationStatus = isAdmin
+    ? draft.publicationStatus || 'published'
+    : draft.publicationStatus === 'draft'
+      ? 'draft'
+      : 'pending_approval';
+
+  const creatorName = (actingActor.fullName || actingActor.email || '').trim() || 'مشرف النشاط';
+  const normalizedDraft: Omit<ClubActivity, 'id' | 'participantsCount'> = {
+    ...draft,
+    organizerId: isValidUuid(actingActor.id) ? actingActor.id : null,
+    supervisor: { ar: creatorName, en: creatorName },
+    supervisorEmail: actingActor.email,
+    publicationStatus: pubStatus,
+  };
+
+  const payload = buildWritePayload(normalizedDraft, pubStatus);
+  delete payload.participants_count;
+  return { ok: true, payload, pubStatus };
+}
+
+/**
+ * Pure, directly unit-testable builder for ordinary UPDATE payloads.
+ * - Rejects Base64 `data:` strings and unsafe image refs.
+ * - ALWAYS preserves `existing.organizerId`, `existing.supervisor`, and `existing.supervisorEmail`.
+ * - Explicitly strips `organizer_id` and `participants_count` from the payload.
+ * - Strips `status` when called by non-admin accounts.
+ */
+export function buildUpdateActivityPayload(
+  changes: ActivityProposedChanges,
+  existing: ClubActivity,
+  actingActor: AuthUser
+):
+  | { ok: true; payload: Record<string, unknown> }
+  | { ok: false; errorAr: string; errorEn: string } {
+  const coverCandidate = changes.imagePath !== undefined ? changes.imagePath : changes.image || '';
+  const isUnchangedLegacyImage =
+    Boolean(coverCandidate) && coverCandidate === existing.image && isBase64DataUrl(existing.image);
+
+  if (!isUnchangedLegacyImage && (isBase64DataUrl(coverCandidate) || isBase64DataUrl(changes.image))) {
+    return {
+      ok: false,
+      errorAr:
+        'لا يُسمح بحفظ صور Base64 داخل قاعدة البيانات. يرجى رفع الصورة إلى Supabase Storage.',
+      errorEn:
+        'Base64 data URLs cannot be stored in the activity database. Upload the image to Supabase Storage.',
+    };
+  }
+  if (!isUnchangedLegacyImage && !isSafeActivityImageRefForWrite(coverCandidate)) {
+    return {
+      ok: false,
+      errorAr: 'مسار أو رابط صورة النشاط غير صالح.',
+      errorEn: 'Invalid activity image path or URL.',
+    };
+  }
+
+  const isAdmin = hasPermission(actingActor, 'admin:approve_activities_and_edits');
+  const nextImagePath =
+    changes.imagePath !== undefined
+      ? changes.imagePath || undefined
+      : changes.image === ''
+        ? undefined
+        : existing.imagePath;
+
+  const merged: Omit<ClubActivity, 'id' | 'participantsCount'> = {
+    organizerId: existing.organizerId,
+    category: changes.category,
+    title: changes.title,
+    tagline: existing.tagline,
+    description: changes.description,
+    schedule: changes.schedule,
+    scheduleDays: changes.scheduleDays,
+    scheduleTime: changes.scheduleTime,
+    isRecurring: changes.isRecurring,
+    detailedSchedule: changes.detailedSchedule,
+    startDate: changes.startDate,
+    endDate: changes.endDate,
+    dateRange: changes.dateRange,
+    minAge: changes.minAge,
+    maxAge: changes.maxAge,
+    ageGroup: changes.ageGroup,
+    supervisor: existing.supervisor,
+    supervisorEmail: existing.supervisorEmail,
+    capacity: Math.max(existing.participantsCount, changes.capacity),
+    image: isUnchangedLegacyImage ? existing.image : changes.image,
+    imagePath: nextImagePath,
+    gallery: existing.gallery,
+    iconName: existing.iconName,
+    location: changes.location,
+    status: existing.status,
+    publicationStatus: existing.publicationStatus || 'draft',
+    rejectionReason: existing.rejectionReason,
+    conditions: changes.conditions,
+    registrationDeadline: changes.registrationDeadline,
+    detailedProgram: changes.detailedProgram,
+    programSections: changes.programSections,
+    additionalDetails: changes.additionalDetails,
+  };
+
+  const payload = buildWritePayload(merged, existing.publicationStatus || 'draft');
+  if (isUnchangedLegacyImage) {
+    payload.cover_image_url = existing.image;
+  }
+  delete payload.organizer_id;
+  delete payload.participants_count;
+  if (!isAdmin) {
+    delete payload.status;
+  }
+
+  return { ok: true, payload };
+}
+
+export interface SaveActivityRpcPayload {
+  title: string;
+  summary: string | null;
+  category: ActivityCategoryId;
+  capacity: number;
+  location: string | null;
+  cover_image_url: string | null;
+  metadata: ActivityDescriptionJson;
+}
+
+export interface SaveActivityRpcArgs {
+  p_activity_id: string | null;
+  p_payload: SaveActivityRpcPayload;
+  p_submit_for_review: boolean;
+}
+
+/**
+ * Formats a built write payload into the exact `save_activity` RPC argument shape.
+ * Enforces mandatory `title` and `category` and keeps `metadata.publicationStatus`
+ * strictly as `'published'` only when publishing, otherwise `'draft'`.
+ */
+export function buildSaveActivityRpcArgs(params: {
+  activityId: string | null;
+  writePayload: Record<string, unknown>;
+  publicationStatus: ActivityPublicationStatus;
+  submitForReview: boolean;
+}):
+  | { ok: true; args: SaveActivityRpcArgs }
+  | { ok: false; errorAr: string; errorEn: string } {
+  const title = String(params.writePayload.title ?? '').trim();
+  if (!title) {
+    return {
+      ok: false,
+      errorAr: 'عنوان النشاط مطلوب قبل الحفظ.',
+      errorEn: 'Activity title is required before saving.',
+    };
+  }
+
+  const rawCategory = String(params.writePayload.category ?? '').trim() as ActivityCategoryId;
+  if (!VALID_CATEGORIES.has(rawCategory)) {
+    return {
+      ok: false,
+      errorAr: 'فئة النشاط مطلوبة ويجب أن تكون صالحة.',
+      errorEn: 'A valid activity category is required.',
+    };
+  }
+
+  const metadataInput =
+    params.writePayload.description && typeof params.writePayload.description === 'object'
+      ? ({ ...(params.writePayload.description as ActivityDescriptionJson) } as ActivityDescriptionJson)
+      : ({} as ActivityDescriptionJson);
+
+  // Per save_activity contract: 'published' for publish, everything else is saved as 'draft'.
+  metadataInput.publicationStatus =
+    !params.submitForReview && params.publicationStatus === 'published' ? 'published' : 'draft';
+
+  const summaryRaw =
+    typeof params.writePayload.summary === 'string' ? params.writePayload.summary.trim() : '';
+  const locationRaw =
+    typeof params.writePayload.location === 'string' ? params.writePayload.location.trim() : '';
+  const coverRaw =
+    typeof params.writePayload.cover_image_url === 'string'
+      ? params.writePayload.cover_image_url.trim()
+      : '';
+  const capacityNum = Math.max(1, Math.round(Number(params.writePayload.capacity) || 40));
+
+  return {
+    ok: true,
+    args: {
+      p_activity_id: params.activityId,
+      p_payload: {
+        title,
+        summary: summaryRaw || null,
+        category: rawCategory,
+        capacity: capacityNum,
+        location: locationRaw || null,
+        cover_image_url: coverRaw || null,
+        metadata: metadataInput,
+      },
+      p_submit_for_review: Boolean(params.submitForReview),
+    },
+  };
+}
+
+function extractReturnedActivityId(data: unknown): string | null {
+  if (typeof data === 'string' && isValidUuid(data)) {
+    return data.trim();
+  }
+  if (data && typeof data === 'object' && 'id' in data) {
+    const candidate = (data as { id?: unknown }).id;
+    if (typeof candidate === 'string' && isValidUuid(candidate)) {
+      return candidate.trim();
+    }
+  }
+  return null;
 }
 
 const SELECT_ACTIVITY_COLUMNS =
@@ -714,10 +976,22 @@ function translateActivityError(
       errorEn: 'Registered participants count is managed automatically by the database.',
     };
   }
+  if (code === 'PGRST202' || msg.includes('could not find the function')) {
+    return {
+      errorAr: 'الدالة المطلوبة غير متوفرة حالياً في قاعدة البيانات (PGRST202). يرجى مراجعة مدير النظام.',
+      errorEn: 'The required database function is not available (PGRST202).',
+    };
+  }
   if (code === '23514' || msg.includes('check constraint')) {
     return {
       errorAr: 'بعض القيم المدخلة تخالف قيود التحقق المعتمدة في قاعدة البيانات. يرجى مراجعة الحقول.',
       errorEn: 'One or more fields violated database validation constraints.',
+    };
+  }
+  if ((code === 'P0001' || code === '22023') && error?.message?.trim()) {
+    return {
+      errorAr: error.message.trim(),
+      errorEn: error.message.trim(),
     };
   }
 
@@ -743,6 +1017,7 @@ export async function fetchActivitiesFromSupabase(): Promise<{
   const { data, error } = await supabase
     .from('activities')
     .select(SELECT_ACTIVITY_COLUMNS)
+    .is('archived_at', null)
     .order('created_at', { ascending: false });
 
   if (error) {
@@ -757,7 +1032,9 @@ export async function fetchActivitiesFromSupabase(): Promise<{
     };
   }
 
-  const mapped = ((data || []) as ActivityDbRow[]).map(mapActivityRowToDomain);
+  const mapped = ((data || []) as ActivityDbRow[])
+    .filter((row) => !row.archived_at)
+    .map(mapActivityRowToDomain);
 
   // Enrich supervisor display names from live profiles when readable under RLS.
   // Silently falls back to the stored JSONB supervisor value if restricted.
@@ -837,7 +1114,7 @@ export async function createActivityInSupabase(
   actingActor: AuthUser | null
 ): Promise<{
   ok: boolean;
-  activity?: ClubActivity;
+  activityId?: string;
   errorAr?: string;
   errorEn?: string;
 }> {
@@ -862,21 +1139,21 @@ export async function createActivityInSupabase(
     };
   }
 
-  const pubStatus: ActivityPublicationStatus = isAdmin
-    ? draft.publicationStatus || 'published'
-    : draft.publicationStatus === 'draft'
-      ? 'draft'
-      : 'pending_approval';
+  const built = buildCreateActivityPayload(draft, actingActor);
+  if (!built.ok) {
+    return { ok: false, errorAr: built.errorAr, errorEn: built.errorEn };
+  }
 
-  const creatorName = (actingActor.fullName || actingActor.email || '').trim() || 'مشرف النشاط';
-  const normalizedDraft: Omit<ClubActivity, 'id' | 'participantsCount'> = {
-    ...draft,
-    // Always bind a newly created activity to the authenticated creator (Admin or Organizer).
-    organizerId: isValidUuid(actingActor.id) ? actingActor.id : null,
-    supervisor: { ar: creatorName, en: creatorName },
-    supervisorEmail: actingActor.email,
-    publicationStatus: pubStatus,
-  };
+  const submitForReview = !isAdmin && built.pubStatus === 'pending_approval';
+  const rpcBuilt = buildSaveActivityRpcArgs({
+    activityId: null,
+    writePayload: built.payload,
+    publicationStatus: built.pubStatus,
+    submitForReview,
+  });
+  if (!rpcBuilt.ok) {
+    return { ok: false, errorAr: rpcBuilt.errorAr, errorEn: rpcBuilt.errorEn };
+  }
 
   const supabase = await getSupabaseClient();
   if (!supabase) {
@@ -887,15 +1164,9 @@ export async function createActivityInSupabase(
     };
   }
 
-  const payload = buildWritePayload(normalizedDraft, pubStatus);
+  const { data, error } = await supabase.rpc('save_activity', rpcBuilt.args);
 
-  const { data, error } = await supabase
-    .from('activities')
-    .insert(payload)
-    .select(SELECT_ACTIVITY_COLUMNS)
-    .single();
-
-  if (error || !data) {
+  if (error) {
     return {
       ok: false,
       ...translateActivityError(
@@ -906,9 +1177,18 @@ export async function createActivityInSupabase(
     };
   }
 
+  const returnedId = extractReturnedActivityId(data);
+  if (!returnedId) {
+    return {
+      ok: false,
+      errorAr: 'لم تُعد قاعدة البيانات معرّف النشاط الجديد بعد الحفظ.',
+      errorEn: 'Database did not return the created activity ID.',
+    };
+  }
+
   return {
     ok: true,
-    activity: mapActivityRowToDomain(data as ActivityDbRow),
+    activityId: returnedId,
   };
 }
 
@@ -916,10 +1196,11 @@ export async function updateActivityInSupabase(
   activityId: string,
   changes: ActivityProposedChanges,
   existing: ClubActivity,
-  actingActor: AuthUser | null
+  actingActor: AuthUser | null,
+  submitForReview = false
 ): Promise<{
   ok: boolean;
-  activity?: ClubActivity;
+  activityId?: string;
   errorAr?: string;
   errorEn?: string;
 }> {
@@ -931,7 +1212,10 @@ export async function updateActivityInSupabase(
     };
   }
 
-  if (!canMutateActivityDirect(actingActor, existing)) {
+  const canSaveDirectly = canMutateActivityDirect(actingActor, existing);
+  const canSubmitEditForReview = submitForReview && canManageActivity(actingActor, existing);
+
+  if (!canSaveDirectly && !canSubmitEditForReview) {
     return {
       ok: false,
       errorAr: 'لا يمكنك تعديل هذا النشاط مباشرة. يرجى إرسال طلب تعديل لمدير الموقع.',
@@ -939,42 +1223,26 @@ export async function updateActivityInSupabase(
     };
   }
 
+  const built = buildUpdateActivityPayload(changes, existing, actingActor!);
+  if (!built.ok) {
+    return { ok: false, errorAr: built.errorAr, errorEn: built.errorEn };
+  }
+
   const isAdmin = hasPermission(actingActor, 'admin:approve_activities_and_edits');
-  // Regular edits ALWAYS preserve the original assigned supervisor/organizer.
-  // Explicit reassignment is performed strictly via assignActivityOrganizerInSupabase.
-  const merged: Omit<ClubActivity, 'id' | 'participantsCount'> = {
-    organizerId: existing.organizerId,
-    category: changes.category,
-    title: changes.title,
-    tagline: existing.tagline,
-    description: changes.description,
-    schedule: changes.schedule,
-    scheduleDays: changes.scheduleDays,
-    scheduleTime: changes.scheduleTime,
-    isRecurring: changes.isRecurring,
-    detailedSchedule: changes.detailedSchedule,
-    startDate: changes.startDate,
-    endDate: changes.endDate,
-    dateRange: changes.dateRange,
-    minAge: changes.minAge,
-    maxAge: changes.maxAge,
-    ageGroup: changes.ageGroup,
-    supervisor: existing.supervisor,
-    supervisorEmail: existing.supervisorEmail,
-    capacity: Math.max(existing.participantsCount, changes.capacity),
-    image: changes.image,
-    gallery: existing.gallery,
-    iconName: existing.iconName,
-    location: changes.location,
-    status: existing.status,
-    publicationStatus: existing.publicationStatus || 'draft',
-    rejectionReason: existing.rejectionReason,
-    conditions: changes.conditions,
-    registrationDeadline: changes.registrationDeadline,
-    detailedProgram: changes.detailedProgram,
-    programSections: changes.programSections,
-    additionalDetails: changes.additionalDetails,
-  };
+  const nextPubStatus: ActivityPublicationStatus =
+    isAdmin && !submitForReview && existing.publicationStatus === 'published'
+      ? 'published'
+      : 'draft';
+
+  const rpcBuilt = buildSaveActivityRpcArgs({
+    activityId,
+    writePayload: built.payload,
+    publicationStatus: nextPubStatus,
+    submitForReview: Boolean(submitForReview),
+  });
+  if (!rpcBuilt.ok) {
+    return { ok: false, errorAr: rpcBuilt.errorAr, errorEn: rpcBuilt.errorEn };
+  }
 
   const supabase = await getSupabaseClient();
   if (!supabase) {
@@ -985,22 +1253,9 @@ export async function updateActivityInSupabase(
     };
   }
 
-  const payload = buildWritePayload(merged, existing.publicationStatus || 'draft');
-  // Never alter organizer_id through general activity editing.
-  delete payload.organizer_id;
-  // Organizers must never alter status via direct draft update.
-  if (!isAdmin) {
-    delete payload.status;
-  }
+  const { data, error } = await supabase.rpc('save_activity', rpcBuilt.args);
 
-  const { data, error } = await supabase
-    .from('activities')
-    .update(payload)
-    .eq('id', activityId)
-    .select(SELECT_ACTIVITY_COLUMNS)
-    .single();
-
-  if (error || !data) {
+  if (error) {
     return {
       ok: false,
       ...translateActivityError(
@@ -1013,8 +1268,54 @@ export async function updateActivityInSupabase(
 
   return {
     ok: true,
-    activity: mapActivityRowToDomain(data as ActivityDbRow),
+    activityId: extractReturnedActivityId(data) || activityId,
   };
+}
+
+export async function reviewActivityPublicationInSupabase(
+  activityId: string,
+  approved: boolean,
+  reviewNote?: string | null
+): Promise<{
+  ok: boolean;
+  errorAr?: string;
+  errorEn?: string;
+}> {
+  if (!isValidUuid(activityId)) {
+    return {
+      ok: false,
+      errorAr: 'معرّف النشاط غير صالح في قاعدة البيانات.',
+      errorEn: 'Invalid activity UUID.',
+    };
+  }
+
+  const supabase = await getSupabaseClient();
+  if (!supabase) {
+    return {
+      ok: false,
+      errorAr: 'تعذر الاتصال بقاعدة البيانات.',
+      errorEn: 'Unable to reach Supabase.',
+    };
+  }
+
+  const { error } = await supabase.rpc('review_activity_publication', {
+    p_activity_id: activityId,
+    p_approved: Boolean(approved),
+    p_review_note: reviewNote?.trim() || null,
+  });
+
+  if (error) {
+    return {
+      ok: false,
+      ...translateActivityError(
+        error,
+        'تعذر تنفيذ مراجعة نشر النشاط في قاعدة البيانات.',
+        'Could not review activity publication in Supabase.'
+      ),
+    };
+  }
+
+  return { ok: true };
 }
 
 export async function updateActivityStatusInSupabase(
@@ -1024,7 +1325,7 @@ export async function updateActivityStatusInSupabase(
   reason?: string
 ): Promise<{
   ok: boolean;
-  activity?: ClubActivity;
+  activityId?: string;
   errorAr?: string;
   errorEn?: string;
 }> {
@@ -1050,6 +1351,36 @@ export async function updateActivityStatusInSupabase(
     };
   }
 
+  if (nextStatus === 'archived') {
+    return archiveActivityInSupabase(existing.id, reason);
+  }
+
+  if (isAdmin && existing.publicationStatus === 'pending_approval' && (nextStatus === 'published' || nextStatus === 'rejected')) {
+    return reviewActivityPublicationInSupabase(existing.id, nextStatus === 'published', reason);
+  }
+
+  const updated: Omit<ClubActivity, 'id' | 'participantsCount'> = {
+    ...existing,
+    publicationStatus: nextStatus === 'published' ? 'published' : 'draft',
+    rejectionReason:
+      nextStatus === 'rejected' && reason
+        ? { ar: reason.trim(), en: reason.trim() }
+        : nextStatus === 'published' || nextStatus === 'pending_approval'
+          ? undefined
+          : existing.rejectionReason,
+  };
+  const payload = buildWritePayload(updated, nextStatus === 'published' ? 'published' : 'draft');
+
+  const rpcBuilt = buildSaveActivityRpcArgs({
+    activityId: existing.id,
+    writePayload: payload,
+    publicationStatus: nextStatus === 'published' ? 'published' : 'draft',
+    submitForReview: nextStatus === 'pending_approval',
+  });
+  if (!rpcBuilt.ok) {
+    return { ok: false, errorAr: rpcBuilt.errorAr, errorEn: rpcBuilt.errorEn };
+  }
+
   const supabase = await getSupabaseClient();
   if (!supabase) {
     return {
@@ -1059,33 +1390,9 @@ export async function updateActivityStatusInSupabase(
     };
   }
 
-  const updated: Omit<ClubActivity, 'id' | 'participantsCount'> = {
-    ...existing,
-    publicationStatus: nextStatus,
-    rejectionReason:
-      nextStatus === 'rejected' && reason
-        ? { ar: reason.trim(), en: reason.trim() }
-        : nextStatus === 'published' || nextStatus === 'pending_approval'
-          ? undefined
-          : existing.rejectionReason,
-  };
-  const payload = buildWritePayload(updated, nextStatus);
-  if (nextStatus === 'archived') {
-    payload.archive_reason = reason?.trim() || null;
-  }
+  const { data, error } = await supabase.rpc('save_activity', rpcBuilt.args);
 
-  const { data, error } = await supabase
-    .from('activities')
-    .update({
-      status: payload.status,
-      description: payload.description,
-      ...(nextStatus === 'archived' ? { archive_reason: payload.archive_reason } : {}),
-    })
-    .eq('id', existing.id)
-    .select(SELECT_ACTIVITY_COLUMNS)
-    .single();
-
-  if (error || !data) {
+  if (error) {
     return {
       ok: false,
       ...translateActivityError(
@@ -1098,7 +1405,7 @@ export async function updateActivityStatusInSupabase(
 
   return {
     ok: true,
-    activity: mapActivityRowToDomain(data as ActivityDbRow),
+    activityId: extractReturnedActivityId(data) || existing.id,
   };
 }
 
@@ -1108,7 +1415,6 @@ export async function assignActivityOrganizerInSupabase(
   actingActor: AuthUser | null
 ): Promise<{
   ok: boolean;
-  activity?: ClubActivity;
   errorAr?: string;
   errorEn?: string;
 }> {
@@ -1142,25 +1448,17 @@ export async function assignActivityOrganizerInSupabase(
       ? supervisorMember.id
       : null;
 
-  const updated: Omit<ClubActivity, 'id' | 'participantsCount'> = {
-    ...existing,
-    organizerId: nextOrganizerId,
-    supervisor: supervisorMember.name,
-    supervisorEmail: supervisorMember.email,
-  };
-  const payload = buildWritePayload(updated, existing.publicationStatus || 'published');
+  const { error } = await supabase.rpc('assign_activity_organizer', {
+    p_activity_id: existing.id,
+    p_organizer_id: nextOrganizerId,
+    p_organizer_name: {
+      ar: supervisorMember.name.ar || supervisorMember.name.en,
+      en: supervisorMember.name.en || supervisorMember.name.ar,
+    },
+    p_organizer_email: supervisorMember.email?.trim() || null,
+  });
 
-  const { data, error } = await supabase
-    .from('activities')
-    .update({
-      organizer_id: nextOrganizerId,
-      description: payload.description,
-    })
-    .eq('id', existing.id)
-    .select(SELECT_ACTIVITY_COLUMNS)
-    .single();
-
-  if (error || !data) {
+  if (error) {
     return {
       ok: false,
       ...translateActivityError(
@@ -1171,14 +1469,12 @@ export async function assignActivityOrganizerInSupabase(
     };
   }
 
-  return {
-    ok: true,
-    activity: mapActivityRowToDomain(data as ActivityDbRow),
-  };
+  return { ok: true };
 }
 
-export async function deleteActivityInSupabase(
-  activityId: string
+export async function archiveActivityInSupabase(
+  activityId: string,
+  reason?: string | null
 ): Promise<{ ok: boolean; errorAr?: string; errorEn?: string }> {
   if (!isValidUuid(activityId)) {
     return {
@@ -1197,14 +1493,18 @@ export async function deleteActivityInSupabase(
     };
   }
 
-  const { error } = await supabase.from('activities').delete().eq('id', activityId);
+  const { error } = await supabase.rpc('archive_activity', {
+    p_activity_id: activityId,
+    p_reason: reason?.trim() || null,
+  });
+
   if (error) {
     return {
       ok: false,
       ...translateActivityError(
         error,
-        'تعذر حذف النشاط من قاعدة البيانات.',
-        'Could not delete activity from Supabase.'
+        'تعذر أرشفة النشاط في قاعدة البيانات.',
+        'Could not archive activity in Supabase.'
       ),
     };
   }

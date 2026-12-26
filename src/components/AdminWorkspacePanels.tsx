@@ -3,7 +3,6 @@ import { motion } from 'motion/react';
 import {
   AlertTriangle,
   Archive,
-  Award,
   Bell,
   Calendar,
   Check,
@@ -42,12 +41,10 @@ import {
   ActivityPublicationStatus,
   ActivityReport,
   BilingualText,
-  CertificateSnapshot,
   ClubActivity,
   ClubMemberRecord,
   ClubNotification,
   ContactSubmission,
-  CustomCertificateRecord,
   EnrollmentRequest,
   Language,
   NewsArticle,
@@ -62,11 +59,6 @@ import { AvatarIllustration } from './ErthLogo';
 import { SafeImage } from './SafeImage';
 import { tactileTap } from './MotionPrimitives';
 import { OdometerCounter, SpotlightSurface, TideProgressBar } from './UiMoments';
-import {
-  DEFAULT_CLUB_DIRECTOR_NAME,
-  ParticipationCertificate,
-  downloadCertificatePng,
-} from './CertificateModal';
 import { getRoleDisplayLabel } from './MembershipCard';
 const SiteInterfaceManagerPanel = lazy(() =>
   import('./SiteInterfaceManagerPanel').then((m) => ({
@@ -328,7 +320,6 @@ export const AdminOverviewPanel: React.FC<AdminOverviewPanelProps> = ({
             <div className="grid grid-cols-2 gap-2 pt-1">
               {[
                 { tab: 'approvals', ar: 'مركز الموافقات', en: 'Approvals Center', count: totalApprovalsWaiting },
-                { tab: 'certificates', ar: 'اعتماد الشهادات', en: 'Certificates', count: undefined },
                 { tab: 'content', ar: 'محتوى الموقع', en: 'Site Content', count: contactSubmissions.length },
                 { tab: 'permissions', ar: 'الأدوار والصلاحيات', en: 'Permissions', count: undefined },
               ].map((link) => (
@@ -399,12 +390,19 @@ interface AdminApprovalsCenterPanelProps {
   language: Language;
   activities: ClubActivity[];
   requests: EnrollmentRequest[];
-  onApproveActivityPublication?: (activityId: string, approved: boolean, reason?: string) => void;
+  onApproveActivityPublication?: (
+    activityId: string,
+    approved: boolean,
+    reason?: string
+  ) => void | Promise<{ ok: boolean; errorAr?: string; errorEn?: string }>;
   onUpdateRequestStatus: (
     id: string,
     status: RequestStatus,
     reason?: string
-  ) => { ok: boolean; errorAr?: string; errorEn?: string } | void;
+  ) =>
+    | { ok: boolean; errorAr?: string; errorEn?: string }
+    | Promise<{ ok: boolean; errorAr?: string; errorEn?: string }>
+    | void;
   onRejectRequest: (req: EnrollmentRequest) => void;
   renderStatusBadge: (status: RequestStatus) => React.ReactNode;
   showFeedback: (msg: string) => void;
@@ -570,8 +568,15 @@ export const AdminApprovalsCenterPanel: React.FC<AdminApprovalsCenterPanelProps>
                     <motion.button
                       type="button"
                       whileTap={tactileTap}
-                      onClick={() => {
-                        onApproveActivityPublication?.(act.id, true);
+                      onClick={async () => {
+                        const res = await onApproveActivityPublication?.(act.id, true);
+                        if (res && !res.ok) {
+                          showFeedback(
+                            (isAr ? res.errorAr : res.errorEn) ||
+                              (isAr ? 'تعذر اعتماد ونشر النشاط.' : 'Could not approve activity.')
+                          );
+                          return;
+                        }
                         showFeedback(
                           isAr
                             ? `تم قبول ونشر نشاط "${act.title.ar}".`
@@ -619,8 +624,20 @@ export const AdminApprovalsCenterPanel: React.FC<AdminApprovalsCenterPanelProps>
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      onApproveActivityPublication?.(declineActTarget.id, false, declineActReason);
+                    onClick={async () => {
+                      const target = declineActTarget;
+                      const res = await onApproveActivityPublication?.(
+                        target.id,
+                        false,
+                        declineActReason
+                      );
+                      if (res && !res.ok) {
+                        showFeedback(
+                          (isAr ? res.errorAr : res.errorEn) ||
+                            (isAr ? 'تعذر رفض نشر النشاط.' : 'Could not decline activity.')
+                        );
+                        return;
+                      }
                       setDeclineActTarget(null);
                       setDeclineActReason('');
                       showFeedback(isAr ? 'تم رفض نشر النشاط وإشعار المنظّم.' : 'Activity declined.');
@@ -689,8 +706,8 @@ export const AdminApprovalsCenterPanel: React.FC<AdminApprovalsCenterPanelProps>
                         <>
                           <button
                             type="button"
-                            onClick={() => {
-                              const res = onUpdateRequestStatus(req.id, 'approved');
+                            onClick={async () => {
+                              const res = await onUpdateRequestStatus(req.id, 'approved');
                               if (res && !res.ok) {
                                 showFeedback(
                                   isAr
@@ -702,8 +719,8 @@ export const AdminApprovalsCenterPanel: React.FC<AdminApprovalsCenterPanelProps>
                               showFeedback(
                                 isDelete
                                   ? isAr
-                                    ? 'تم اعتماد الحذف وإزالة النشاط.'
-                                    : 'Deletion approved.'
+                                    ? 'تم اعتماد الأرشفة وإخفاء النشاط.'
+                                    : 'Archive approved.'
                                   : isAr
                                     ? 'تم اعتماد التعديلات وتحديث النشاط.'
                                     : 'Edits approved and applied.'
@@ -831,8 +848,8 @@ export const AdminApprovalsCenterPanel: React.FC<AdminApprovalsCenterPanelProps>
                   {req.status !== 'approved' && (
                     <button
                       type="button"
-                      onClick={() => {
-                        const res = onUpdateRequestStatus(req.id, 'approved');
+                      onClick={async () => {
+                        const res = await onUpdateRequestStatus(req.id, 'approved');
                         if (res && !res.ok) {
                           showFeedback(
                             isAr
@@ -1585,419 +1602,7 @@ export const AdminContentPagesPanel: React.FC<AdminContentPagesPanelProps> = ({
 };
 
 // ---------------------------------------------------------------------------
-// 6. Certificates Accreditation Console (إدارة الشهادات واعتمادها)
-// ---------------------------------------------------------------------------
-
-interface AdminCertificatesPanelProps {
-  language: Language;
-  members: ClubMemberRecord[];
-  activities: ClubActivity[];
-  requests: EnrollmentRequest[];
-  certificateApprovals: Record<string, boolean>;
-  customCertificates: CustomCertificateRecord[];
-  onSetCertificateAccreditation?: (
-    certId: string,
-    verified: boolean,
-    meta?: {
-      targetEmail?: string;
-      targetRole?: AccountRole;
-      activityTitle?: BilingualText;
-      snapshot?: CertificateSnapshot;
-    }
-  ) => void;
-  onIssueCustomCertificate?: (
-    draft: Omit<CustomCertificateRecord, 'id' | 'certificateNumber' | 'issuedDate'>
-  ) => void;
-  onPreviewCertificate: (cert: ParticipationCertificate, autoPrint?: boolean) => void;
-  showFeedback: (msg: string) => void;
-}
-
-interface AdminCertRow extends ParticipationCertificate {
-  holderEmail?: string;
-  holderUserId?: string;
-}
-
-export const AdminCertificatesPanel: React.FC<AdminCertificatesPanelProps> = ({
-  language,
-  members: _members,
-  activities,
-  requests,
-  certificateApprovals,
-  customCertificates,
-  onSetCertificateAccreditation,
-  onIssueCustomCertificate,
-  onPreviewCertificate,
-  showFeedback,
-}) => {
-  const isAr = language === 'ar';
-  const [filterKind, setFilterKind] = useState<'all' | 'verified' | 'pending'>('all');
-  const [holderName, setHolderName] = useState('');
-  const [holderEmail, setHolderEmail] = useState('');
-  const [certRole, setCertRole] = useState<AccountRole>('member');
-  const [certKind, setCertKind] = useState<'participation' | 'organization'>('participation');
-  const [certActivityId, setCertActivityId] = useState(activities[0]?.id || '');
-
-  const allCertificates = useMemo<AdminCertRow[]>(() => {
-    const list: AdminCertRow[] = [];
-
-    // Supervisor organization certificates (never render supervisor signature)
-    activities.forEach((act, idx) => {
-      const id = `cert-org-${act.id}`;
-      const isPublished = !act.publicationStatus || act.publicationStatus === 'published';
-      const verified = certificateApprovals[id] ?? isPublished;
-      list.push({
-        id,
-        certificateNumber: `ERTH-ORG-${String(2601 + idx)}`,
-        holderName: isAr ? act.supervisor.ar : act.supervisor.en,
-        holderEmail: act.supervisorEmail,
-        role: 'supervisor',
-        activityId: act.id,
-        activityTitle: act.title,
-        activityIconName: act.iconName,
-        dateRange: act.dateRange,
-        location: act.location,
-        issuedDate: act.dateRange.split(' - ')[0] || '2026/12/18',
-        kind: 'organization',
-        directorName: DEFAULT_CLUB_DIRECTOR_NAME,
-        verified,
-      });
-    });
-
-    // Participant enrollment certificates (unique per activity + recipient, eligible only when approved & attendance confirmed)
-    requests
-      .filter((r) => !r.requestType || r.requestType === 'enrollment')
-      .forEach((req, idx) => {
-        const act = activities.find((a) => a.id === req.activityId);
-        const recipientKey = (req.email || req.id).trim().toLowerCase();
-        const certId = `cert-part-${req.activityId}-${recipientKey}`;
-        const isEligible =
-          req.status === 'approved' && Boolean(req.attendanceConfirmed || req.checkedInToday);
-        const verified = certificateApprovals[certId] ?? isEligible;
-        list.push({
-          id: certId,
-          certificateNumber: `ERTH-PRT-${String(2650 + idx)}`,
-          holderUserId: req.userId,
-          holderName: isAr ? req.applicantName.ar : req.applicantName.en,
-          holderEmail: req.email,
-          role: 'member',
-          activityId: req.activityId,
-          activityTitle: req.activityTitle,
-          activityIconName: act?.iconName,
-          dateRange: act?.dateRange || req.date,
-          location: act?.location || { ar: 'نادي إرث الشبابي', en: 'Erth Youth Club' },
-          issuedDate: req.date,
-          kind: 'participation',
-          directorName: DEFAULT_CLUB_DIRECTOR_NAME,
-          supervisorName: act ? (isAr ? act.supervisor.ar : act.supervisor.en) : undefined,
-          verified,
-        });
-      });
-
-    // Custom admin-issued certificates
-    customCertificates.forEach((c) => {
-      const verified = certificateApprovals[c.id] ?? c.verified;
-      list.push({
-        ...c,
-        directorName: c.directorName || DEFAULT_CLUB_DIRECTOR_NAME,
-        supervisorName: c.kind === 'participation' ? c.supervisorName : undefined,
-        verified,
-      });
-    });
-
-    return list;
-  }, [activities, requests, customCertificates, certificateApprovals, isAr]);
-
-  const filteredCerts = allCertificates.filter((c) => {
-    if (filterKind === 'verified') return c.verified;
-    if (filterKind === 'pending') return !c.verified;
-    return true;
-  });
-
-  const handleIssueSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const act = activities.find((a) => a.id === certActivityId);
-    if (!holderName.trim() || !act) return;
-    onIssueCustomCertificate?.({
-      holderName: holderName.trim(),
-      holderEmail: holderEmail.trim() || undefined,
-      role: certRole,
-      activityId: act.id,
-      activityTitle: act.title,
-      activityIconName: act.iconName,
-      dateRange: act.dateRange,
-      location: act.location,
-      kind: certKind,
-      directorName: DEFAULT_CLUB_DIRECTOR_NAME,
-      supervisorName:
-        certKind === 'participation' ? (isAr ? act.supervisor.ar : act.supervisor.en) : undefined,
-      verified: true,
-    });
-    showFeedback(
-      isAr
-        ? `تم إصدار واعتماد الشهادة لـ ${holderName.trim()}.`
-        : `Certificate issued and accredited for ${holderName.trim()}.`
-    );
-  };
-
-  return (
-    <div className="space-y-5">
-      {/* Custom Certificate Issuer Card */}
-      <div className="rounded-2xl erth-glass p-6 space-y-4">
-        <h3 className="font-display font-bold text-lg text-[#08203a] dark:text-white flex items-center gap-2">
-          <Award className="w-5 h-5 text-[#f97316]" />
-          <span>{isAr ? 'إصدار واعتماد شهادة رسمية جديدة' : 'Issue & Accredit New Certificate'}</span>
-        </h3>
-
-        <form onSubmit={handleIssueSubmit} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
-              {isAr ? 'اسم المستفيد *' : 'Recipient Name *'}
-            </label>
-            <input
-              type="text"
-              required
-              value={holderName}
-              onChange={(e) => setHolderName(e.target.value)}
-              className="w-full h-10 px-3 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-xs text-slate-900 dark:text-white"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
-              {isAr ? 'البريد (لربطه بالحساب)' : 'Email (Optional)'}
-            </label>
-            <input
-              type="email"
-              dir="ltr"
-              value={holderEmail}
-              onChange={(e) => setHolderEmail(e.target.value)}
-              className="w-full h-10 px-3 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 text-xs text-slate-900 dark:text-white"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
-              {isAr ? 'النشاط المرتبط *' : 'Activity *'}
-            </label>
-            <select
-              value={certActivityId}
-              onChange={(e) => setCertActivityId(e.target.value)}
-              className="w-full h-10 px-3 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 dark:[&>option]:bg-[#041d38] dark:[&>option]:text-white text-xs text-slate-900 dark:text-white"
-            >
-              {activities.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {isAr ? a.title.ar : a.title.en}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-sky-50 mb-1">
-              {isAr ? 'نوع الشهادة والصفة' : 'Kind & Role'}
-            </label>
-            <select
-              value={`${certKind}-${certRole}`}
-              onChange={(e) => {
-                const [k, r] = e.target.value.split('-') as ['participation' | 'organization', AccountRole];
-                setCertKind(k);
-                setCertRole(r);
-              }}
-              className="w-full h-10 px-3 rounded-xl border border-sky-900/15 dark:border-sky-300/25 bg-white/75 dark:bg-[#021327]/55 dark:[&>option]:bg-[#041d38] dark:[&>option]:text-white text-xs text-slate-900 dark:text-white"
-            >
-              <option value="participation-member">{isAr ? 'مشاركة (عضو)' : 'Participation (Member)'}</option>
-              <option value="organization-supervisor">{isAr ? 'إشراف وتنظيم (منظّم)' : 'Organization (Organizer)'}</option>
-            </select>
-          </div>
-
-          <motion.button
-            type="submit"
-            whileTap={tactileTap}
-            className="h-10 px-4 rounded-xl bg-gradient-to-l from-[#f97316] to-[#ea580c] text-white text-xs font-bold cursor-pointer"
-          >
-            {isAr ? 'إصدار واعتماد' : 'Issue Certificate'}
-          </motion.button>
-        </form>
-      </div>
-
-      {/* Certificates Accreditation Registry */}
-      <div className="rounded-2xl erth-glass p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h4 className="font-display font-bold text-base text-[#08203a] dark:text-white">
-              {isAr ? 'سجل الشهادات واعتمادها الرسمي' : 'Certificate Accreditation Registry'}
-            </h4>
-            <span className="text-xs text-slate-500 dark:text-sky-100/70 tabular-nums">
-              {isAr
-                ? `المعتمدة: ${allCertificates.filter((c) => c.verified).length} من ${allCertificates.length}`
-                : `Verified: ${allCertificates.filter((c) => c.verified).length} / ${allCertificates.length}`}
-            </span>
-          </div>
-
-          <div className="flex gap-1.5">
-            {(
-              [
-                { id: 'all' as const, ar: 'الكل', en: 'All' },
-                { id: 'verified' as const, ar: 'معتمدة', en: 'Verified' },
-                { id: 'pending' as const, ar: 'بانتظار الاعتماد', en: 'Pending' },
-              ] as const
-            ).map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setFilterKind(f.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
-                  filterKind === f.id
-                    ? 'bg-[#f97316] text-white'
-                    : 'border border-sky-900/15 dark:border-sky-300/25 text-slate-600 dark:text-sky-100/80'
-                }`}
-              >
-                {isAr ? f.ar : f.en}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          {filteredCerts.map((cert) => {
-            const baseKey = cert.id;
-            return (
-              <div key={cert.id} className="rounded-xl erth-glass-subtle p-4 space-y-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[11px] font-bold text-[#0284c7] dark:text-[#38bdf8]">
-                      {cert.kind === 'organization'
-                        ? isAr
-                          ? 'شهادة إشراف وتنظيم'
-                          : 'Organization Certificate'
-                        : isAr
-                          ? 'شهادة مشاركة'
-                          : 'Participation Certificate'}
-                    </div>
-                    <div className="font-bold text-sm text-[#08203a] dark:text-white truncate">
-                      {cert.holderName} — {isAr ? cert.activityTitle.ar : cert.activityTitle.en}
-                    </div>
-                    <div className="text-[11px] font-mono text-slate-500 dark:text-sky-100/65 tabular-nums">
-                      {cert.certificateNumber} · {cert.issuedDate}
-                    </div>
-                  </div>
-                  <span
-                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border shrink-0 ${
-                      cert.verified
-                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
-                        : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
-                    }`}
-                  >
-                    {cert.verified
-                      ? isAr
-                        ? 'معتمدة'
-                        : 'Verified'
-                      : isAr
-                        ? 'بانتظار الاعتماد'
-                        : 'Pending'}
-                  </span>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-sky-900/10 dark:border-sky-300/15">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = !cert.verified;
-                      const snapshot: CertificateSnapshot | undefined = next
-                        ? {
-                            id: cert.id,
-                            certificateNumber: cert.certificateNumber,
-                            holderUserId: cert.holderUserId,
-                            holderEmail: cert.holderEmail || '',
-                            holderName: cert.holderName,
-                            role: cert.role,
-                            activityId: cert.activityId || '',
-                            activityTitle: cert.activityTitle,
-                            activityIconName: cert.activityIconName,
-                            dateRange: cert.dateRange,
-                            location: cert.location,
-                            issuedDate: cert.issuedDate,
-                            kind: cert.kind,
-                            directorName: cert.directorName || DEFAULT_CLUB_DIRECTOR_NAME,
-                            supervisorName:
-                              cert.kind === 'participation' ? cert.supervisorName : undefined,
-                            verified: true,
-                          }
-                        : undefined;
-                      onSetCertificateAccreditation?.(baseKey, next, {
-                        targetEmail: cert.holderEmail,
-                        targetRole: cert.role,
-                        activityTitle: cert.activityTitle,
-                        snapshot,
-                      });
-                      showFeedback(
-                        next
-                          ? isAr
-                            ? 'تم اعتماد الشهادة وإشعار صاحبها.'
-                            : 'Certificate accredited.'
-                          : isAr
-                            ? 'تم تعليق اعتماد الشهادة مؤقتاً.'
-                            : 'Accreditation revoked.'
-                      );
-                    }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
-                      cert.verified
-                        ? 'border border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15'
-                        : 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                    }`}
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>
-                      {cert.verified
-                        ? isAr
-                          ? 'تعليق الاعتماد'
-                          : 'Revoke'
-                        : isAr
-                          ? 'اعتماد الشهادة'
-                          : 'Accredit'}
-                    </span>
-                  </button>
-
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => onPreviewCertificate(cert, false)}
-                      className="px-2.5 py-1.5 rounded-lg border border-sky-900/15 dark:border-sky-300/25 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Eye className="w-3.5 h-3.5 text-[#38bdf8]" />
-                      <span>{isAr ? 'معاينة' : 'Preview'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        downloadCertificatePng(cert, isAr);
-                        showFeedback(isAr ? 'تم تحميل الشهادة.' : 'PNG downloaded.');
-                      }}
-                      className="px-2.5 py-1.5 rounded-lg bg-[#f97316] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>PNG</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onPreviewCertificate(cert, true)}
-                      className="px-2.5 py-1.5 rounded-lg border border-[#38bdf8]/40 text-xs font-bold text-[#0284c7] dark:text-[#38bdf8] inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Printer className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    </div>
-  );
-};
-
-// ---------------------------------------------------------------------------
-// 7. Announcements & Instant Notifications Manager (إدارة الإعلانات والإشعارات)
+// 6. Announcements & Instant Notifications Manager (إدارة الإعلانات والإشعارات)
 // ---------------------------------------------------------------------------
 
 interface AdminAnnouncementsNotificationsPanelProps {
@@ -2352,7 +1957,6 @@ export const AdminPermissionsPanel: React.FC<AdminPermissionsPanelProps> = ({
                 { key: 'canEnrollActivities', ar: 'التسجيل في الأنشطة', en: 'Enroll in activities' },
                 { key: 'canProposeActivities', ar: 'اقتراح تنظيم نشاط', en: 'Propose activities' },
                 { key: 'canApplyOrganizer', ar: 'التقديم كمنظّم نشاط', en: 'Apply as organizer' },
-                { key: 'canDownloadCertificates', ar: 'تحميل وطباعة الشهادات', en: 'Download certificates' },
               ] as const
             ).map((item) => (
               <label key={item.key} className="flex items-center justify-between gap-2 text-xs cursor-pointer">
@@ -2409,7 +2013,6 @@ export const AdminPermissionsPanel: React.FC<AdminPermissionsPanelProps> = ({
                 { key: 'canApproveActivitiesAndEdits', ar: 'اعتماد الأنشطة والتعديلات والحذف', en: 'Approve activities & changes' },
                 { key: 'canManageMembersAndRoles', ar: 'إدارة الأعضاء وتعيين المنظّمين', en: 'Manage members & roles' },
                 { key: 'canEditSiteContent', ar: 'تعديل محتوى الموقع والصفحات', en: 'Edit site content' },
-                { key: 'canAccreditCertificates', ar: 'اعتماد وإصدار الشهادات', en: 'Accredit certificates' },
               ] as const
             ).map((item) => (
               <label key={item.key} className="flex items-center justify-between gap-2 text-xs cursor-pointer">
