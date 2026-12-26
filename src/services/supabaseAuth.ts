@@ -2,6 +2,7 @@ import type { AuthError } from '@supabase/supabase-js';
 import {
   AuthAccountStatus,
   AuthAttemptResult,
+  ClubMemberRecord,
   AuthUser,
   BilingualText,
   MembershipApplication,
@@ -276,6 +277,73 @@ export async function fetchProfileById(userId: string): Promise<AuthUser | null>
 
   if (error || !data) return null;
   return mapProfileRowToAuthUser(data as ProfileRow);
+}
+
+export function isApprovedActiveClubMemberProfile(row: {
+  membership_status: MembershipApplicationStatus | null;
+  auth_status: AuthAccountStatus | null;
+}): boolean {
+  return row.membership_status === 'approved' && row.auth_status === 'active';
+}
+
+export async function fetchClubMembersFromSupabase(
+  role: RbacRole | null
+): Promise<{ ok: boolean; members: ClubMemberRecord[]; error?: string }> {
+  if (role !== 'admin') {
+    return { ok: false, members: [], error: 'Administrator access is required.' };
+  }
+
+  const supabase = await getSupabaseClient();
+  if (!supabase) {
+    return { ok: false, members: [], error: 'Database service is unavailable.' };
+  }
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .select(
+      'id, email, full_name, phone, avatar_url, role, membership_status, auth_status, membership_number, created_at'
+    )
+    .eq('membership_status', 'approved')
+    .eq('auth_status', 'active')
+    .order('created_at', { ascending: false });
+
+  if (error || !data) {
+    return {
+      ok: false,
+      members: [],
+      error: error?.message || 'Unable to load profiles.',
+    };
+  }
+
+  const members: ClubMemberRecord[] = (data as Array<{
+    id: string;
+    email: string | null;
+    full_name: string | null;
+    phone: string | null;
+    avatar_url: string | null;
+    role: RbacRole | null;
+    membership_status: MembershipApplicationStatus | null;
+    auth_status: AuthAccountStatus | null;
+    membership_number: string | null;
+    created_at: string | null;
+  }>).filter(isApprovedActiveClubMemberProfile).map((row) => {
+    const name = row.full_name?.trim() || row.email?.split('@')[0] || 'ERTH member';
+    return {
+      id: row.id,
+      membershipNumber: row.membership_number || undefined,
+      name: { ar: name, en: name },
+      email: row.email || '',
+      role: row.role === 'admin' ? 'admin' : row.role === 'organizer' ? 'supervisor' : 'member',
+      committee: { ar: '', en: '' },
+      joinedDate: formatIsoDate(row.created_at),
+      status: row.auth_status === 'suspended' ? 'inactive' : 'active',
+      phone: row.phone || undefined,
+      avatarDataUrl:
+        row.avatar_url && isValidAvatarUrl(row.avatar_url) ? row.avatar_url : undefined,
+    };
+  });
+
+  return { ok: true, members };
 }
 
 export async function fetchMembershipApplications(

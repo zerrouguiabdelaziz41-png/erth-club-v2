@@ -68,6 +68,7 @@ import {
   IS_SANDBOX_ENABLED,
   clearAuthArtifactsFromStorage,
   fetchMembershipApplications,
+  fetchClubMembersFromSupabase,
   fetchProfileById,
   reapplyForMembershipSupabase,
   requestPasswordRecoverySupabase,
@@ -479,9 +480,17 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
       }
 
       if (profile.role === 'admin') {
-        const orgs = await fetchEligibleOrganizersFromSupabase();
+        const [orgs, memberResult] = await Promise.all([
+          fetchEligibleOrganizersFromSupabase(),
+          fetchClubMembersFromSupabase(profile.role),
+        ]);
         if (!cancelled && !isInSandbox()) {
           setEligibleOrganizers(orgs);
+          if (memberResult.ok) {
+            setMembers(memberResult.members);
+          } else {
+            console.error('[erth-admin] Failed to load profiles:', memberResult.error);
+          }
         }
       } else {
         setEligibleOrganizers([]);
@@ -2798,8 +2807,18 @@ const INITIAL_NOTIFICATIONS: ClubNotification[] = [
     }
 
     if (currentUser) {
-      const refreshedApps = await fetchMembershipApplications(currentUser.role, currentUser.id);
+      const [refreshedApps, memberResult] = await Promise.all([
+        fetchMembershipApplications(currentUser.role, currentUser.id),
+        currentUser.role === 'admin'
+          ? fetchClubMembersFromSupabase(currentUser.role)
+          : Promise.resolve(null),
+      ]);
       setMembershipApplications(refreshedApps);
+      if (memberResult?.ok) {
+        setMembers(memberResult.members);
+      } else if (memberResult && !memberResult.ok) {
+        console.error('[erth-admin] Failed to refresh approved members:', memberResult.error);
+      }
     }
     return { ok: true };
   };
