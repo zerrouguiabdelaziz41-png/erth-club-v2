@@ -169,7 +169,7 @@ export interface BoardMember {
   id: string;
   name: BilingualText;
   role: BilingualText;
-  gender: 'male' | 'female';
+  gender?: 'male' | 'female';
   bio: BilingualText;
 }
 
