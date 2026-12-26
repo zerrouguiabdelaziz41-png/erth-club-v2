@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'bun:test';
+import { isApprovedActiveClubMemberProfile } from '../src/services/supabaseAuth';
 import {
   ActivityEnrollmentWorkflowState,
   DualModeStoreSlice,
@@ -109,6 +110,45 @@ function makeActivity(overrides: Partial<ClubActivity> = {}): ClubActivity {
     ...overrides,
   };
 }
+
+describe('Approved membership directory visibility', () => {
+  it('shows only approved accounts with active authentication', () => {
+    expect(
+      isApprovedActiveClubMemberProfile({
+        membership_status: 'approved',
+        auth_status: 'active',
+      })
+    ).toBe(true);
+
+    expect(
+      isApprovedActiveClubMemberProfile({
+        membership_status: 'pending',
+        auth_status: 'active',
+      })
+    ).toBe(false);
+
+    expect(
+      isApprovedActiveClubMemberProfile({
+        membership_status: 'rejected',
+        auth_status: 'active',
+      })
+    ).toBe(false);
+
+    expect(
+      isApprovedActiveClubMemberProfile({
+        membership_status: 'approved',
+        auth_status: 'suspended',
+      })
+    ).toBe(false);
+
+    expect(
+      isApprovedActiveClubMemberProfile({
+        membership_status: 'none',
+        auth_status: 'active',
+      })
+    ).toBe(false);
+  });
+});
 
 describe('Phase 1 Completion Audit & End-to-End Domain Suites', () => {
   beforeEach(() => {
